@@ -9,7 +9,6 @@ app.use(express.static(path.join(__dirname, "public")));
 
 const port = Number(process.env.PORT || 3000);
 const telemetryTopic = process.env.MQTT_TELEMETRY_TOPIC || "esp32/data";
-const commandTopic = process.env.MQTT_COMMAND_TOPIC || "esp32/cmd";
 
 const initialStatus = {
   airTemperature: null,
@@ -126,20 +125,6 @@ app.get("/api/events", (req, res) => {
   res.write(`data: ${JSON.stringify({ mqttConnected: mqttClient?.connected === true, status })}\n\n`);
   subscribers.add(res);
   req.on("close", () => subscribers.delete(res));
-});
-
-app.post("/api/command", (req, res) => {
-  const command = String(req.body.command || "").trim();
-  if (!["LED_ON", "LED_OFF", "PUMP_ON", "PUMP_OFF"].includes(command)) {
-    return res.status(400).json({ error: "Invalid command" });
-  }
-  if (!mqttClient?.connected) {
-    return res.status(503).json({ error: "MQTT is not connected" });
-  }
-  mqttClient.publish(commandTopic, command, { qos: 1 }, (error) => {
-    if (error) return res.status(502).json({ error: "Failed to publish command" });
-    res.json({ ok: true, command });
-  });
 });
 
 app.get("/api/health", (_req, res) => {

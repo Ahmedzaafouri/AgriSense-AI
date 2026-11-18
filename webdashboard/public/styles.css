@@ -107,26 +107,13 @@ h1 span { color: var(--green); }
 .metric div span { color: var(--muted); font-weight: 800; }
 .metric small { display: block; margin-top: 12px; color: var(--muted); }
 
-.lower-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+.lower-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
 .panel { min-height: 260px; padding: 20px; }
 .panel-heading { display: flex; justify-content: space-between; align-items: start; }
 .panel h3, .controls h3 { margin: 5px 0 16px; }
 .panel-heading span { color: var(--muted); font-size: .78rem; }
 
 #historyChart { width: 100%; height: 190px; display: block; }
-.controls { min-height: 260px; }
-.control-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
-.control {
-  min-height: 48px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #f6f8f5;
-  color: var(--ink);
-  font-weight: 800;
-  cursor: pointer;
-}
-.control:hover { border-color: var(--green); }
-.control.green { color: white; border-color: var(--green-dark); background: var(--green-dark); }
 
 @media (max-width: 900px) {
   .metrics-grid { grid-template-columns: repeat(3, 1fr); }

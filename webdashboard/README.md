@@ -26,5 +26,3 @@ The default telemetry topic is `esp32/data`. The server accepts the existing
 - Extra metrics: `battery`, `light`, `lux`, `pressure`, `co2`, `wind_speed`
 - Actuators: `pump`, `relay`, `led`
 
-Commands are published to `esp32/cmd`: `LED_ON`, `LED_OFF`, `PUMP_ON`, and
-`PUMP_OFF`.

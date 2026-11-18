@@ -88,27 +88,6 @@ function renderStatus(status, mqttConnected) {
   drawChart();
 }
 
-async function sendCommand(command) {
-  try {
-    const response = await fetch("/api/command", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ command }),
-    });
-    if (!response.ok) {
-      const data = await response.json();
-      console.error("Command failed:", data.error || response.statusText);
-    }
-  } catch (error) {
-    console.error("Command request failed:", error.message);
-  }
-}
-
-document.getElementById("pumpOn").addEventListener("click", () => sendCommand("PUMP_ON"));
-document.getElementById("pumpOff").addEventListener("click", () => sendCommand("PUMP_OFF"));
-document.getElementById("ledOn").addEventListener("click", () => sendCommand("LED_ON"));
-document.getElementById("ledOff").addEventListener("click", () => sendCommand("LED_OFF"));
-
 const eventSource = new EventSource("/api/events");
 eventSource.onmessage = (event) => {
   const data = JSON.parse(event.data);
