@@ -60,6 +60,8 @@ h1 span { color: var(--green); }
 .dot.offline { background: var(--danger); }
 
 .status-banner {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -72,7 +74,97 @@ h1 span { color: var(--green); }
   box-shadow: 0 16px 32px rgba(39, 80, 58, .12);
 }
 
-.status-banner.alert { background: linear-gradient(120deg, #9b443f, #cf6852); }
+.status-banner > * { position: relative; z-index: 2; }
+.status-banner::before,
+.status-banner::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.status-banner.state-normal {
+  background: linear-gradient(120deg, #315e48, #557b53);
+  animation: normal-glow 3s ease-in-out infinite;
+}
+
+.status-banner.state-rain {
+  background: linear-gradient(120deg, #31566a, #5b87a0);
+}
+.status-banner.state-rain::before {
+  inset: -45% 0 0;
+  z-index: 1;
+  opacity: .38;
+  background: repeating-linear-gradient(
+    105deg,
+    transparent 0 16px,
+    rgba(210, 235, 255, .9) 17px 19px,
+    transparent 20px 31px
+  );
+  animation: rain-fall .7s linear infinite;
+}
+
+.status-banner.state-flood {
+  background: linear-gradient(120deg, #246f78, #58a7a8);
+}
+.status-banner.state-flood::before {
+  left: -10%;
+  right: -10%;
+  bottom: -28px;
+  height: 72px;
+  z-index: 1;
+  border-radius: 50%;
+  background: rgba(191, 236, 239, .42);
+  animation: flood-wave 2.2s ease-in-out infinite;
+}
+.status-banner.state-flood::after {
+  left: -10%;
+  right: -10%;
+  bottom: -38px;
+  height: 68px;
+  z-index: 1;
+  border-radius: 50%;
+  background: rgba(223, 249, 248, .28);
+  animation: flood-wave 3s ease-in-out infinite reverse;
+}
+
+.status-banner.state-fire {
+  background: linear-gradient(120deg, #8f2f29, #dc6942);
+  animation: fire-pulse 1.25s ease-in-out infinite;
+}
+.status-banner.state-fire::before {
+  width: 180px;
+  height: 90px;
+  right: 5%;
+  bottom: -55px;
+  z-index: 1;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 20% 70%, rgba(255, 220, 97, .75), transparent 18%),
+    radial-gradient(circle at 48% 70%, rgba(255, 143, 52, .9), transparent 28%),
+    radial-gradient(circle at 78% 70%, rgba(255, 205, 73, .7), transparent 21%);
+  filter: blur(3px);
+  animation: fire-flicker .75s ease-in-out infinite alternate;
+}
+
+@keyframes normal-glow {
+  50% { box-shadow: 0 16px 34px rgba(66, 142, 85, .24); }
+}
+@keyframes rain-fall {
+  from { transform: translateY(-24px); }
+  to { transform: translateY(24px); }
+}
+@keyframes flood-wave {
+  0%, 100% { transform: translateX(-2%) translateY(0) scaleY(.9); }
+  50% { transform: translateX(2%) translateY(-8px) scaleY(1.08); }
+}
+@keyframes fire-pulse {
+  50% { box-shadow: 0 16px 38px rgba(215, 91, 58, .38); }
+}
+@keyframes fire-flicker {
+  from { transform: scale(.9) translateY(3px); opacity: .75; }
+  to { transform: scale(1.12) translateY(-5px); opacity: 1; }
+}
+
 .status-banner p { color: rgba(255,255,255,.72); }
 .status-banner h2 { margin: 7px 0 0; font-size: 2rem; }
 .status-icons { display: flex; gap: 8px; }
@@ -127,4 +219,12 @@ h1 span { color: var(--green); }
   .status-banner { align-items: flex-start; flex-direction: column; gap: 16px; }
   .status-icons { flex-wrap: wrap; }
   .metric { min-height: 118px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-banner,
+  .status-banner::before,
+  .status-banner::after {
+    animation: none !important;
+  }
 }
