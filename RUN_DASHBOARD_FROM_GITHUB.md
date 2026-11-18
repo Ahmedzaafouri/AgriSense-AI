@@ -1,50 +1,27 @@
-# Run the Web Dashboard from GitHub
+# Run the Web Dashboard
 
-## Requirements
-
-- [Git](https://git-scm.com/)
-- [Node.js](https://nodejs.org/) 18 or newer
-
-## 1. Clone the repository
+Requires [Git](https://git-scm.com/) and [Node.js](https://nodejs.org/) 18+.
 
 ```bash
-git clone https://github.com/<YOUR_GITHUB_USERNAME>/AgriSense-AI.git
-cd AgriSense-AI
-git switch webdashboard
-```
-
-Replace `<YOUR_GITHUB_USERNAME>` with the repository owner's GitHub username.
-
-## 2. Install and configure
-
-```bash
-cd webdashboard
+git clone -b webdashboard https://github.com/Ahmedzaafouri/AgriSense-AI.git
+cd AgriSense-AI/webdashboard
 npm install
-copy .env.example .env
+cp .env.example .env   # Windows cmd: copy .env.example .env
+npm start              # then open http://localhost:3000
 ```
 
-On macOS or Linux, use `cp .env.example .env`.
+Defaults: broker `broker.emqx.io:1883`, topic `elbahi-sd7x9/device/status`
+(see [communication.md](communication.md)). Edit `.env` to change them.
 
-Edit `.env` when the MQTT broker or credentials differ. The default settings use:
-
-- Broker: `broker.emqx.io`
-- MQTT TCP: port `1883`
-- Telemetry topic: `elbahi-sd7x9/device/status`
-- Command topic: `elbahi-sd7x9/device/cmd`
-
-## 3. Start the server
+## Test without an ESP32
 
 ```bash
-npm start
+pip install paho-mqtt
+python tools/esp32_mqtt_dashboard_simulator.py   # cycles normal → rain → flood → fire
 ```
-
-Open <http://localhost:3000>.
-
-The MQTT connection status appears in the dashboard header. Keep the server
-running while viewing live ESP32 telemetry.
 
 ## Troubleshooting
 
-- **Cannot connect to MQTT:** verify broker credentials and authorization rules.
-- **No sensor values:** confirm the ESP32 publishes JSON to `elbahi-sd7x9/device/status`.
-- **Dashboard will not open:** verify Node.js is running and port `3000` is free.
+- **Header shows "MQTT disconnected":** port 1883 may be blocked by your network.
+- **No values:** check the ESP32 publishes JSON to the status topic.
+- **Page won't open:** make sure port 3000 is free (or set `PORT` in `.env`).

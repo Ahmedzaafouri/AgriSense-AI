@@ -1,28 +1,11 @@
 # AgriSense Web Dashboard
 
-This server subscribes to ESP32 telemetry from the MQTT broker and exposes a live
-dashboard on an HTTP web page.
+Node server that subscribes to ESP32 telemetry over MQTT and streams it to the
+browser (Server-Sent Events). Each state — normal, rain, flood, fire — has its own
+full-page animation. Setup: see [RUN_DASHBOARD_FROM_GITHUB.md](../RUN_DASHBOARD_FROM_GITHUB.md).
 
-## Configuration
+Accepted JSON keys (aliases in `server.js`):
 
-Copy `.env.example` to `.env` and update credentials if needed. Environment
-variables are read by the process before starting Node.js.
-
-```bash
-npm install
-npm start
-```
-
-Open `http://localhost:3000`.
-
-## MQTT data
-
-The default telemetry topic is `elbahi-sd7x9/device/status`. The server accepts the existing
-`{"temp":24.5,"hum":55,"uptime":120}` format and also supports:
-
-- Air: `temp`, `temperature`, `hum`, `humidity`
-- Soil: `soil_temp`, `soil_hum`, `soil_pct`, `moisture`
-- State: `state`, `status`, `rain`, `flood`, `fire`
-- Extra metrics: `battery`, `light`, `lux`, `pressure`, `co2`, `wind_speed`
-- Actuators: `pump`, `relay`, `led`
-
+- Air: `temp`/`temperature`, `hum`/`humidity` · Soil: `soil_temp`, `soil_hum`/`moisture`
+- State: `state` or the flags `rain`, `flood`, `fire`
+- Extra: `battery`, `light`, `pressure`, `co2`, `wind_speed`, `uptime`

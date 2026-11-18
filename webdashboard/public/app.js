@@ -19,9 +19,51 @@ const elements = {
 };
 
 let history = [];
+let currentState = "waiting";
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const STATE_COLORS = { normal: "#79bd43", rain: "#4f87a6", flood: "#2a8c94", fire: "#dc6942", waiting: "#79bd43" };
 
+document.querySelectorAll(".metric").forEach((card, index) => card.style.setProperty("--i", index));
+
+// Count the number up/down to its new value and pulse the card when it changes.
 function displayValue(element, value, digits = 1) {
-  element.textContent = value === null || value === undefined ? "--" : Number(value).toFixed(digits);
+  if (value === null || value === undefined) {
+    element.textContent = "--";
+    element._value = null;
+    return;
+  }
+  const to = Number(value);
+  const from = element._value ?? to;
+  element._value = to;
+  cancelAnimationFrame(element._raf);
+  if (from === to || reduceMotion.matches) {
+    element.textContent = to.toFixed(digits);
+    return;
+  }
+  const card = element.closest(".metric");
+  card.classList.remove("bump");
+  void card.offsetWidth;
+  card.classList.add("bump");
+  const start = performance.now();
+  const tick = (now) => {
+    const k = Math.min(1, (now - start) / 700);
+    const eased = 1 - Math.pow(1 - k, 3);
+    element.textContent = (from + (to - from) * eased).toFixed(digits);
+    if (k < 1) element._raf = requestAnimationFrame(tick);
+  };
+  element._raf = requestAnimationFrame(tick);
+}
+
+function applyState(state) {
+  const next = ["normal", "rain", "flood", "fire"].includes(state) ? state : "waiting";
+  if (next === currentState) return;
+  currentState = next;
+  document.body.dataset.state = next;
+  document.title = next === "waiting" ? "AgriSense Dashboard" : `${next[0].toUpperCase()}${next.slice(1)} · AgriSense Dashboard`;
+  elements.stateValue.classList.remove("pop");
+  void elements.stateValue.offsetWidth;
+  elements.stateValue.classList.add("pop");
+  window.AgriFX?.setMode(next);
 }
 
 function drawChart() {
@@ -48,16 +90,33 @@ function drawChart() {
 
   const min = Math.min(...values) - 2;
   const max = Math.max(...values) + 2;
-  ctx.strokeStyle = "#79bd43";
-  ctx.lineWidth = 3;
+  const color = STATE_COLORS[currentState];
+  const points = values.map((value, index) => [
+    index * rect.width / (values.length - 1),
+    rect.height - ((value - min) / (max - min || 1)) * (rect.height - 16) - 8,
+  ]);
+
   ctx.beginPath();
-  values.forEach((value, index) => {
-    const x = index * rect.width / (values.length - 1);
-    const y = rect.height - ((value - min) / (max - min || 1)) * (rect.height - 16) - 8;
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
+  points.forEach(([x, y], index) => (index === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3;
+  ctx.lineJoin = "round";
   ctx.stroke();
+
+  const fill = ctx.createLinearGradient(0, 0, 0, rect.height);
+  fill.addColorStop(0, `${color}55`);
+  fill.addColorStop(1, `${color}00`);
+  ctx.lineTo(rect.width, rect.height);
+  ctx.lineTo(0, rect.height);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+
+  const [lastX, lastY] = points[points.length - 1];
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(lastX - 4, lastY, 5, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 function renderStatus(status, mqttConnected) {
@@ -73,6 +132,7 @@ function renderStatus(status, mqttConnected) {
   displayValue(elements.uptime, status.uptime, 0);
 
   elements.stateValue.textContent = status.state || "Waiting";
+  applyState(String(status.state || "waiting").toLowerCase());
   elements.statusBanner.classList.remove("state-normal", "state-rain", "state-flood", "state-fire", "alert");
   const stateClass = {
     Normal: "state-normal",

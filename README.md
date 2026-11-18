@@ -35,3 +35,6 @@ remote MQTT/HTTP telemetry and reconfiguration, Amazon Alexa voice control, dyna
 |                                                                             |
 |  [Power Management]: DFS (240MHz <-> 80MHz) + Auto Light-Sleep + Deep-Sleep |
 +-----------------------------------------------------------------------------+
+```
+
+Web dashboard: see [RUN_DASHBOARD_FROM_GITHUB.md](RUN_DASHBOARD_FROM_GITHUB.md) · MQTT protocol: [communication.md](communication.md)
