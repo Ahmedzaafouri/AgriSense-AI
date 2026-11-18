@@ -73,7 +73,7 @@ function renderStatus(status, mqttConnected) {
   displayValue(elements.uptime, status.uptime, 0);
 
   elements.stateValue.textContent = status.state || "Waiting";
-  elements.statusBanner.classList.toggle("alert", ["Fire", "Flood", "Extreme Heat", "Cold"].includes(status.state));
+  elements.statusBanner.classList.toggle("alert", ["Fire", "Flood", "Rain"].includes(status.state));
   elements.rainBadge.textContent = status.rain ? "Rain detected" : "No rain";
   elements.rainBadge.classList.toggle("alert", status.rain);
   elements.fireBadge.textContent = status.fire ? "Fire alert" : "Fire clear";

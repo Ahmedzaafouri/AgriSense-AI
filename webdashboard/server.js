@@ -59,16 +59,19 @@ function booleanFrom(payload, names) {
 
 function determineState(payload, normalized) {
   if (payload.state || payload.status) {
-    const reported = String(payload.state || payload.status).trim();
-    if (reported) return reported;
+    const reported = String(payload.state || payload.status).trim().toLowerCase();
+    const states = {
+      fire: "Fire",
+      flood: "Flood",
+      rain: "Rain",
+      normal: "Normal",
+    };
+    if (states[reported]) return states[reported];
+    return "Normal";
   }
   if (normalized.fire) return "Fire";
   if (normalized.flood) return "Flood";
-  if (normalized.rain) return "Raining";
-  if (normalized.airTemperature !== null && normalized.airTemperature >= 40) return "Extreme Heat";
-  if (normalized.soilHumidity !== null && normalized.soilHumidity < 20) return "Dry Soil";
-  if (normalized.airTemperature !== null && normalized.airTemperature < 5) return "Cold";
-  if (normalized.airHumidity !== null && normalized.airHumidity > 90) return "High Humidity";
+  if (normalized.rain) return "Rain";
   return "Normal";
 }
 
