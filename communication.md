@@ -1,49 +1,49 @@
 # AgriSense ESP32 MQTT Communication
 
-## Broker
+## Public broker
 
-- **Host:** `w771dd21.al.euc1.emqxsl.com`
-- **Port:** `8883`
-- **Security:** MQTT over TLS
-- **Protocol:** MQTT 3.1.1
-- **Keep-alive:** `60` seconds
-- **Clean session:** `true`
-- **Publish/subscribe QoS:** `1`
+The public broker requires no account:
 
-Use the hostname, not an IP address.
+- ESP32 host: `broker.emqx.io`
+- ESP32 port: `1883`
+- ESP32 transport: MQTT TCP without TLS
+- WebSocket URL: `wss://broker.emqx.io:8084/mqtt`
+- Protocol: MQTT 3.1.1
+- QoS: `1`
+- Keep-alive: `60` seconds
 
-## ESP32 account
-
-| Field | Value |
-|---|---|
-| Username | `esp` |
-| Password | `esp1234` |
-| Client ID | A unique ID, for example `agrisense-esp32-01` |
-
-Use a different client ID for every ESP32.
+Broker usernames and passwords are ignored. Do not publish sensitive data.
+The public topic prefix protects against accidental topic collisions.
 
 ## Topics
 
-| Topic | Direction | Use |
-|---|---|---|
-| `esp32/data` | ESP32 -> Server | Publish sensor JSON |
-| `esp32/cmd` | Server -> ESP32 | Optional actuator commands |
+| Topic | Direction |
+|---|---|
+| `elbahi-sd7x9/device/status` | ESP32 -> Dashboard |
+| `elbahi-sd7x9/device/cmd` | Dashboard -> ESP32 |
 
-## State payload
+The random prefix may be changed in both ESP32 and server configuration.
 
-Publish the state as one of these exact values:
+## ESP32 code settings
 
-```json
-{"state":"normal"}
-{"state":"rain"}
-{"state":"flood"}
-{"state":"fire"}
+```cpp
+const char* MQTT_HOST = "broker.emqx.io";
+const int MQTT_PORT = 1883;
+const char* MQTT_USER = "esp";
+const char* MQTT_PASS = "esp1234";
+
+WiFiClient net;
+PubSubClient mqtt(net);
+
+const char* MQTT_STATUS_TOPIC = "elbahi-sd7x9/device/status";
+const char* MQTT_CMD_TOPIC = "elbahi-sd7x9/device/cmd";
 ```
 
-The server is case-insensitive. Use lowercase values for the ESP32 to keep
-the payload simple and predictable.
+Do not use `WiFiClientSecure` or `net.setInsecure()` on this plain MQTT port.
 
-## Complete telemetry example
+## ESP32 telemetry
+
+Publish this JSON to `elbahi-sd7x9/device/status`:
 
 ```json
 {
@@ -51,90 +51,46 @@ the payload simple and predictable.
   "hum": 55,
   "soil_temp": 21.8,
   "soil_hum": 42,
-  "rain": false,
-  "flood": false,
-  "fire": false,
   "battery": 87,
   "light": 620,
   "pressure": 1013.2,
   "co2": 480,
   "wind_speed": 3.2,
   "uptime": 120,
+  "rain": false,
+  "flood": false,
+  "fire": false,
   "state": "normal"
 }
 ```
 
-Publish valid JSON to `esp32/data` without adding the topic inside the JSON.
-The ESP32 should publish every 5 seconds; use 1-2 seconds during alerts.
+The `state` value must be one of:
 
-## Field names
+- `normal`
+- `rain`
+- `flood`
+- `fire`
 
-| Field | Unit |
-|---|---|
-| `temp` | °C, air temperature |
-| `hum` | %, air humidity |
-| `soil_temp` | °C, soil temperature |
-| `soil_hum` or `soil_pct` | %, soil moisture |
-| `rain`, `flood`, `fire` | Boolean |
-| `battery` | %, battery charge |
-| `light` or `lux` | lux |
-| `pressure` | hPa |
-| `co2` | ppm |
-| `wind_speed` | km/h |
-| `uptime` | seconds |
+Publish every 5 seconds. Publish 1-2 seconds during alerts.
 
-The `state` field is authoritative. The legacy boolean fields are optional
-fallback values if no valid state is received.
+## ESP32 publish example
 
-## ESP-IDF settings
+```cpp
+const char* json =
+  "{\"temp\":24.5,\"hum\":55,\"uptime\":120,\"state\":\"normal\"}";
 
-```c
-#define MQTT_BROKER_URI "mqtts://w771dd21.al.euc1.emqxsl.com:8883"
-#define MQTT_USERNAME   "esp"
-#define MQTT_PASSWORD   "esp1234"
-#define MQTT_DATA_TOPIC "esp32/data"
+mqtt.publish(MQTT_STATUS_TOPIC, json);
 ```
 
-Example publish call:
+## ESP32 command subscription
 
-```c
-const char *json =
-    "{\"temp\":24.5,\"hum\":55,\"soil_hum\":42,"
-    "\"uptime\":120,\"state\":\"normal\"}";
-
-esp_mqtt_client_publish(client, "esp32/data", json, 0, 1, false);
+```cpp
+mqtt.subscribe("elbahi-sd7x9/device/cmd");
 ```
 
-For a full dashboard test, a Python simulator is available at
-`tools/esp32_mqtt_dashboard_simulator.py`. Install Paho MQTT and run:
+Expected command values:
 
-```bash
-python -m pip install paho-mqtt
-python tools/esp32_mqtt_dashboard_simulator.py
-```
-
-Subscribe to `esp32/cmd` only if actuator commands are used.
-
-## EMQX permissions
-
-The `esp` account must:
-
-- Publish to `esp32/data`
-- Subscribe to `esp32/cmd`
-
-The `web` account must:
-
-- Subscribe to `esp32/data`
-- Publish to `esp32/cmd`
-
-## Simulator troubleshooting
-
-If the direct port test times out, verify that TCP port `8883` is allowed by
-Windows Firewall, antivirus software, VPN, and the local network.
-
-Use different broker settings only for a listener that is known to be enabled:
-
-```bash
-python tools/esp32_mqtt_dashboard_simulator.py --host localhost --port 1883 --username esp --password esp1234
-python tools/esp32_mqtt_dashboard_simulator.py --host broker.example.com --port 8084 --websockets
-```
+- `LED_ON`
+- `LED_OFF`
+- `PUMP_ON`
+- `PUMP_OFF`

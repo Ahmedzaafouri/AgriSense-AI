@@ -12,11 +12,11 @@ import os
 
 import paho.mqtt.client as mqtt
 
-BROKER = os.getenv("MQTT_HOST", "w771dd21.al.euc1.emqxsl.com")
-PORT = int(os.getenv("MQTT_PORT", "8883"))
+BROKER = os.getenv("MQTT_HOST", "broker.emqx.io")
+PORT = int(os.getenv("MQTT_PORT", "1883"))
 USERNAME = os.getenv("MQTT_USERNAME", "esp")
 PASSWORD = os.getenv("MQTT_PASSWORD", "esp1234")
-TOPIC = os.getenv("MQTT_TOPIC", "esp32/data")
+TOPIC = os.getenv("MQTT_TOPIC", "elbahi-sd7x9/device/status")
 CLIENT_ID = os.getenv("MQTT_CLIENT_ID", "agrisense-python-state-test")
 
 RUNNING = True

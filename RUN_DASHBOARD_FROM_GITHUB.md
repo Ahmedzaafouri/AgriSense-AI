@@ -27,10 +27,10 @@ On macOS or Linux, use `cp .env.example .env`.
 
 Edit `.env` when the MQTT broker or credentials differ. The default settings use:
 
-- Broker: `w771dd21.al.euc1.emqxsl.com`
-- MQTT over TLS: port `8883`
-- Telemetry topic: `esp32/data`
-- Command topic: `esp32/cmd`
+- Broker: `broker.emqx.io`
+- MQTT TCP: port `1883`
+- Telemetry topic: `elbahi-sd7x9/device/status`
+- Command topic: `elbahi-sd7x9/device/cmd`
 
 ## 3. Start the server
 
@@ -46,5 +46,5 @@ running while viewing live ESP32 telemetry.
 ## Troubleshooting
 
 - **Cannot connect to MQTT:** verify broker credentials and authorization rules.
-- **No sensor values:** confirm the ESP32 publishes JSON to `esp32/data`.
+- **No sensor values:** confirm the ESP32 publishes JSON to `elbahi-sd7x9/device/status`.
 - **Dashboard will not open:** verify Node.js is running and port `3000` is free.

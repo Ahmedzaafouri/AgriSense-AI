@@ -17,7 +17,7 @@ Open `http://localhost:3000`.
 
 ## MQTT data
 
-The default telemetry topic is `esp32/data`. The server accepts the existing
+The default telemetry topic is `elbahi-sd7x9/device/status`. The server accepts the existing
 `{"temp":24.5,"hum":55,"uptime":120}` format and also supports:
 
 - Air: `temp`, `temperature`, `hum`, `humidity`

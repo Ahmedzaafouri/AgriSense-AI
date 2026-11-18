@@ -8,7 +8,7 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
 const port = Number(process.env.PORT || 3000);
-const telemetryTopic = process.env.MQTT_TELEMETRY_TOPIC || "esp32/data";
+const telemetryTopic = process.env.MQTT_TELEMETRY_TOPIC || "elbahi-sd7x9/device/status";
 
 const initialStatus = {
   airTemperature: null,
@@ -143,9 +143,9 @@ const mqttOptions = {
   reconnectPeriod: 3000,
 };
 
-const host = process.env.MQTT_HOST || "w771dd21.al.euc1.emqxsl.com";
-const mqttPort = Number(process.env.MQTT_PORT || 8883);
-const protocol = process.env.MQTT_PROTOCOL || "mqtts";
+const host = process.env.MQTT_HOST || "broker.emqx.io";
+const mqttPort = Number(process.env.MQTT_PORT || 1883);
+const protocol = process.env.MQTT_PROTOCOL || "mqtt";
 const mqttClient = mqtt.connect(`${protocol}://${host}:${mqttPort}`, mqttOptions);
 
 mqttClient.on("connect", () => {
