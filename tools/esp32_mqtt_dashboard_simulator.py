@@ -2,21 +2,26 @@
 """Publish simulated ESP32 telemetry to test every dashboard state."""
 
 import json
+import argparse
+import socket
 import signal
 import sys
+import threading
 import time
+import os
 
 import paho.mqtt.client as mqtt
 
-BROKER = "w771dd21.al.euc1.emqxsl.com"
-PORT = 8883
-USERNAME = "esp"
-PASSWORD = "esp1234"
-TOPIC = "esp32/data"
-CLIENT_ID = "agrisense-python-state-test"
+BROKER = os.getenv("MQTT_HOST", "w771dd21.al.euc1.emqxsl.com")
+PORT = int(os.getenv("MQTT_PORT", "8883"))
+USERNAME = os.getenv("MQTT_USERNAME", "esp")
+PASSWORD = os.getenv("MQTT_PASSWORD", "esp1234")
+TOPIC = os.getenv("MQTT_TOPIC", "esp32/data")
+CLIENT_ID = os.getenv("MQTT_CLIENT_ID", "agrisense-python-state-test")
 
 RUNNING = True
 STATES = ("normal", "rain", "flood", "fire")
+CONNECTED = threading.Event()
 
 
 def stop(_signum=None, _frame=None):
@@ -26,6 +31,7 @@ def stop(_signum=None, _frame=None):
 
 def on_connect(client, _userdata, flags, reason_code, properties=None):
     if reason_code == 0:
+        CONNECTED.set()
         print("Connected to MQTT broker")
         print("Publishing test states: normal -> rain -> flood -> fire")
     else:
@@ -66,25 +72,63 @@ def state_payload(state, uptime):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Publish dashboard test telemetry")
+    parser.add_argument("--host", default=BROKER)
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--username", default=USERNAME)
+    parser.add_argument("--password", default=PASSWORD)
+    parser.add_argument("--topic", default=TOPIC)
+    parser.add_argument("--websockets", action="store_true",
+                        help="Use MQTT over secure WebSockets (WSS)")
+    args = parser.parse_args()
+
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
+
+    try:
+        with socket.create_connection((args.host, args.port), timeout=8):
+            pass
+    except socket.timeout:
+        print(
+            f"Unable to reach {args.host}:{args.port}: connection timed out.\n"
+            "Check that this port is allowed by your firewall/network and that "
+            "the EMQX broker listener is enabled.",
+            file=sys.stderr,
+        )
+        return 2
+    except OSError as error:
+        print(f"Unable to reach {args.host}:{args.port}: {error}", file=sys.stderr)
+        return 2
 
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2,
         client_id=CLIENT_ID,
         protocol=mqtt.MQTTv311,
+        transport="websockets" if args.websockets else "tcp",
     )
-    client.username_pw_set(USERNAME, PASSWORD)
-    client.tls_set()
+    client.username_pw_set(args.username, args.password)
+    client.tls_set() if args.port != 1883 else None
+    if args.websockets:
+        client.ws_set_options(path="/mqtt")
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
     try:
-        client.connect(BROKER, PORT, keepalive=60)
+        client.connect_async(args.host, args.port, keepalive=60)
         client.loop_start()
     except Exception as error:
         print(f"Unable to connect: {error}", file=sys.stderr)
         return 1
+
+    if not CONNECTED.wait(timeout=10):
+        print(
+            "Broker TCP connection succeeded, but MQTT authentication or protocol "
+            "handshake timed out.",
+            file=sys.stderr,
+        )
+        client.loop_stop()
+        client.disconnect()
+        return 3
 
     uptime = 0
     try:
@@ -95,7 +139,7 @@ def main():
                 uptime += 5
                 payload = state_payload(state, uptime)
                 encoded = json.dumps(payload, separators=(",", ":"))
-                result = client.publish(TOPIC, encoded, qos=1, retain=False)
+                result = client.publish(args.topic, encoded, qos=1, retain=False)
                 result.wait_for_publish(timeout=5)
                 print(f"{state.upper():7} -> {encoded}")
                 time.sleep(5)

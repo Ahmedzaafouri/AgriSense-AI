@@ -126,3 +126,15 @@ The `web` account must:
 
 - Subscribe to `esp32/data`
 - Publish to `esp32/cmd`
+
+## Simulator troubleshooting
+
+If the direct port test times out, verify that TCP port `8883` is allowed by
+Windows Firewall, antivirus software, VPN, and the local network.
+
+Use different broker settings only for a listener that is known to be enabled:
+
+```bash
+python tools/esp32_mqtt_dashboard_simulator.py --host localhost --port 1883 --username esp --password esp1234
+python tools/esp32_mqtt_dashboard_simulator.py --host broker.example.com --port 8084 --websockets
+```
