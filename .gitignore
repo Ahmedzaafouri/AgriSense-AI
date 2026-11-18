@@ -4,3 +4,7 @@ webdashboard/node_modules/
 webdashboard/.env
 __pycache__/
 *.py[cod]
+.gradle/
+.idea/
+**/build/
+local.properties
