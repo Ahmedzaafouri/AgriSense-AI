@@ -1,0 +1,144 @@
+:root {
+  --green: #79bd43;
+  --green-dark: #2e5d43;
+  --ink: #16372b;
+  --muted: #718178;
+  --surface: #ffffff;
+  --background: #edf3ed;
+  --line: #dce6de;
+  --danger: #d45b52;
+  --amber: #d69b38;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(121, 189, 67, .12), transparent 24rem),
+    var(--background);
+  font-family: Inter, "Segoe UI", sans-serif;
+}
+
+.dashboard { max-width: 1180px; margin: 0 auto; padding: 38px 28px 48px; }
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+.eyebrow, .status-banner p, .metric p, .panel p {
+  margin: 0;
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+h1 { margin: 4px 0 0; font-size: clamp(1.7rem, 4vw, 2.5rem); }
+h1 span { color: var(--green); }
+
+.connection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  padding: 9px 14px;
+  font-size: .82rem;
+  font-weight: 700;
+}
+
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); }
+.dot.online { background: var(--green); box-shadow: 0 0 0 4px rgba(121, 189, 67, .12); }
+.dot.offline { background: var(--danger); }
+
+.status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 112px;
+  border-radius: 18px;
+  margin-bottom: 18px;
+  padding: 24px 28px;
+  color: white;
+  background: linear-gradient(120deg, #315e48, #557b53);
+  box-shadow: 0 16px 32px rgba(39, 80, 58, .12);
+}
+
+.status-banner.alert { background: linear-gradient(120deg, #9b443f, #cf6852); }
+.status-banner p { color: rgba(255,255,255,.72); }
+.status-banner h2 { margin: 7px 0 0; font-size: 2rem; }
+.status-icons { display: flex; gap: 8px; }
+.badge {
+  border: 1px solid rgba(255,255,255,.24);
+  border-radius: 999px;
+  padding: 8px 12px;
+  background: rgba(255,255,255,.1);
+  font-size: .78rem;
+  font-weight: 800;
+}
+.badge.alert { background: #fff; color: var(--danger); }
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.metric, .panel {
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(45, 78, 59, .055);
+}
+
+.metric { min-height: 132px; padding: 19px; }
+.metric.primary { background: linear-gradient(145deg, #fff, #f8fbf7); }
+.metric div { display: flex; align-items: baseline; gap: 5px; margin-top: 15px; }
+.metric strong { font-size: 2rem; line-height: 1; }
+.metric div span { color: var(--muted); font-weight: 800; }
+.metric small { display: block; margin-top: 12px; color: var(--muted); }
+
+.lower-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+.panel { min-height: 260px; padding: 20px; }
+.panel-heading { display: flex; justify-content: space-between; align-items: start; }
+.panel h3, .controls h3 { margin: 5px 0 16px; }
+.panel-heading span { color: var(--muted); font-size: .78rem; }
+
+#historyChart { width: 100%; height: 190px; display: block; }
+.controls { min-height: 260px; }
+.control-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.control {
+  min-height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f6f8f5;
+  color: var(--ink);
+  font-weight: 800;
+  cursor: pointer;
+}
+.control:hover { border-color: var(--green); }
+.control.green { color: white; border-color: var(--green-dark); background: var(--green-dark); }
+.command-result { min-height: 18px; margin-top: 12px; letter-spacing: normal; text-transform: none; }
+
+@media (max-width: 900px) {
+  .metrics-grid { grid-template-columns: repeat(3, 1fr); }
+  .lower-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 600px) {
+  .dashboard { padding: 24px 16px 36px; }
+  header { align-items: flex-start; }
+  .metrics-grid { grid-template-columns: repeat(2, 1fr); }
+  .status-banner { align-items: flex-start; flex-direction: column; gap: 16px; }
+  .status-icons { flex-wrap: wrap; }
+  .metric { min-height: 118px; }
+}

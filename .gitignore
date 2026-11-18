@@ -1,0 +1,4 @@
+sdkconfig
+build/
+webdashboard/node_modules/
+webdashboard/.env

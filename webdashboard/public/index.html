@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AgriSense Dashboard</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="dashboard">
+    <header>
+      <div>
+        <p class="eyebrow">SMART GREENHOUSE</p>
+        <h1>AgriSense <span>Control Center</span></h1>
+      </div>
+      <div class="connection">
+        <span id="connectionDot" class="dot"></span>
+        <span id="connectionText">Connecting</span>
+      </div>
+    </header>
+
+    <section class="status-banner" id="statusBanner">
+      <div>
+        <p>Current condition</p>
+        <h2 id="stateValue">Waiting</h2>
+      </div>
+      <div class="status-icons">
+        <span id="rainBadge" class="badge">No rain</span>
+        <span id="fireBadge" class="badge">Fire clear</span>
+      </div>
+    </section>
+
+    <section class="metrics-grid">
+      <article class="metric primary">
+        <p>Air temperature</p>
+        <div><strong id="airTemperature">--</strong><span>°C</span></div>
+        <small id="temperatureHint">Waiting for sensor data</small>
+      </article>
+      <article class="metric primary">
+        <p>Air humidity</p>
+        <div><strong id="airHumidity">--</strong><span>%</span></div>
+        <small id="humidityHint">Waiting for sensor data</small>
+      </article>
+      <article class="metric">
+        <p>Earth temperature</p>
+        <div><strong id="soilTemperature">--</strong><span>°C</span></div>
+      </article>
+      <article class="metric">
+        <p>Earth humidity</p>
+        <div><strong id="soilHumidity">--</strong><span>%</span></div>
+      </article>
+      <article class="metric">
+        <p>Battery</p>
+        <div><strong id="battery">--</strong><span>%</span></div>
+      </article>
+      <article class="metric">
+        <p>Light level</p>
+        <div><strong id="light">--</strong><span>lux</span></div>
+      </article>
+      <article class="metric">
+        <p>Pressure</p>
+        <div><strong id="pressure">--</strong><span>hPa</span></div>
+      </article>
+      <article class="metric">
+        <p>CO₂</p>
+        <div><strong id="co2">--</strong><span>ppm</span></div>
+      </article>
+      <article class="metric">
+        <p>Wind speed</p>
+        <div><strong id="windSpeed">--</strong><span>km/h</span></div>
+      </article>
+      <article class="metric">
+        <p>Device uptime</p>
+        <div><strong id="uptime">--</strong><span>s</span></div>
+      </article>
+    </section>
+
+    <section class="lower-grid">
+      <article class="panel">
+        <div class="panel-heading">
+          <div>
+            <p>Telemetry</p>
+            <h3>Temperature history</h3>
+          </div>
+          <span id="lastUpdate">No updates</span>
+        </div>
+        <canvas id="historyChart" aria-label="Temperature history chart"></canvas>
+      </article>
+      <article class="panel controls">
+        <p>Actuator controls</p>
+        <h3>Device commands</h3>
+        <div class="control-row">
+          <button id="pumpOn" class="control green">Pump ON</button>
+          <button id="pumpOff" class="control">Pump OFF</button>
+        </div>
+        <div class="control-row">
+          <button id="ledOn" class="control green">LED ON</button>
+          <button id="ledOff" class="control">LED OFF</button>
+        </div>
+        <p id="commandResult" class="command-result"></p>
+      </article>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
