@@ -2,3 +2,5 @@ sdkconfig
 build/
 webdashboard/node_modules/
 webdashboard/.env
+__pycache__/
+*.py[cod]
