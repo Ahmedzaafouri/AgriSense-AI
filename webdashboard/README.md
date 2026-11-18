@@ -22,7 +22,7 @@ The default telemetry topic is `esp32/data`. The server accepts the existing
 
 - Air: `temp`, `temperature`, `hum`, `humidity`
 - Soil: `soil_temp`, `soil_hum`, `soil_pct`, `moisture`
-- State: `state`, `status`, `rain`, `fire`
+- State: `state`, `status`, `rain`, `flood`, `fire`
 - Extra metrics: `battery`, `light`, `lux`, `pressure`, `co2`, `wind_speed`
 - Actuators: `pump`, `relay`, `led`
 

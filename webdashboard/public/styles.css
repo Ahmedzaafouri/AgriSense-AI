@@ -127,7 +127,6 @@ h1 span { color: var(--green); }
 }
 .control:hover { border-color: var(--green); }
 .control.green { color: white; border-color: var(--green-dark); background: var(--green-dark); }
-.command-result { min-height: 18px; margin-top: 12px; letter-spacing: normal; text-transform: none; }
 
 @media (max-width: 900px) {
   .metrics-grid { grid-template-columns: repeat(3, 1fr); }

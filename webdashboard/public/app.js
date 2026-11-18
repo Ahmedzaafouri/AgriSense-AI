@@ -16,7 +16,6 @@ const elements = {
   connectionDot: document.getElementById("connectionDot"),
   connectionText: document.getElementById("connectionText"),
   lastUpdate: document.getElementById("lastUpdate"),
-  commandResult: document.getElementById("commandResult"),
 };
 
 let history = [];
@@ -74,7 +73,7 @@ function renderStatus(status, mqttConnected) {
   displayValue(elements.uptime, status.uptime, 0);
 
   elements.stateValue.textContent = status.state || "Waiting";
-  elements.statusBanner.classList.toggle("alert", ["Fire", "Extreme Heat", "Cold"].includes(status.state));
+  elements.statusBanner.classList.toggle("alert", ["Fire", "Flood", "Extreme Heat", "Cold"].includes(status.state));
   elements.rainBadge.textContent = status.rain ? "Rain detected" : "No rain";
   elements.rainBadge.classList.toggle("alert", status.rain);
   elements.fireBadge.textContent = status.fire ? "Fire alert" : "Fire clear";
@@ -90,17 +89,18 @@ function renderStatus(status, mqttConnected) {
 }
 
 async function sendCommand(command) {
-  elements.commandResult.textContent = "Sending...";
   try {
     const response = await fetch("/api/command", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ command }),
     });
-    const data = await response.json();
-    elements.commandResult.textContent = response.ok ? `${command} sent successfully` : data.error;
+    if (!response.ok) {
+      const data = await response.json();
+      console.error("Command failed:", data.error || response.statusText);
+    }
   } catch (error) {
-    elements.commandResult.textContent = "Unable to send command";
+    console.error("Command request failed:", error.message);
   }
 }
 

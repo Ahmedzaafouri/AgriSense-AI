@@ -17,6 +17,7 @@ const initialStatus = {
   soilTemperature: null,
   soilHumidity: null,
   rain: false,
+  flood: false,
   fire: false,
   state: "Waiting",
   battery: null,
@@ -63,6 +64,7 @@ function determineState(payload, normalized) {
     if (reported) return reported;
   }
   if (normalized.fire) return "Fire";
+  if (normalized.flood) return "Flood";
   if (normalized.rain) return "Raining";
   if (normalized.airTemperature !== null && normalized.airTemperature >= 40) return "Extreme Heat";
   if (normalized.soilHumidity !== null && normalized.soilHumidity < 20) return "Dry Soil";
@@ -77,8 +79,10 @@ function normalize(payload) {
   const soilTemperature = numberFrom(payload, ["soil_temp", "soilTemperature", "earth_temp"]);
   const soilHumidity = numberFrom(payload, ["soil_hum", "soilHumidity", "earth_hum", "soil_pct", "moisture"]);
   const rain = booleanFrom(payload, ["rain", "raining", "rain_detected"]);
+  const flood = booleanFrom(payload, ["flood", "flooding", "flood_detected", "water_flood"]);
   const fire = booleanFrom(payload, ["fire", "flame", "fire_detected"]);
   const rainValue = numberFrom(payload, ["rain_mm", "rainfall"]);
+  const floodLevel = numberFrom(payload, ["water_level", "flood_level", "waterLevel"]);
   const smoke = numberFrom(payload, ["smoke", "smoke_ppm"]);
 
   const normalized = {
@@ -87,6 +91,7 @@ function normalize(payload) {
     soilTemperature,
     soilHumidity,
     rain: rain === true || (rainValue !== null && rainValue > 0),
+    flood: flood === true || (floodLevel !== null && floodLevel >= 80),
     fire: fire === true || (smoke !== null && smoke > 100),
     battery: numberFrom(payload, ["battery", "battery_pct", "batteryPercent", "voltage"]),
     light: numberFrom(payload, ["light", "light_lux", "lux", "illumination"]),
