@@ -105,6 +105,14 @@ const char *json =
 esp_mqtt_client_publish(client, "esp32/data", json, 0, 1, false);
 ```
 
+For a full dashboard test, a Python simulator is available at
+`tools/esp32_mqtt_dashboard_simulator.py`. Install Paho MQTT and run:
+
+```bash
+python -m pip install paho-mqtt
+python tools/esp32_mqtt_dashboard_simulator.py
+```
+
 Subscribe to `esp32/cmd` only if actuator commands are used.
 
 ## EMQX permissions
