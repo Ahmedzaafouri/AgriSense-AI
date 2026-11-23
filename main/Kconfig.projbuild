@@ -1,0 +1,11 @@
+menu "AgriSense Wi-Fi"
+
+config AGRISENSE_WIFI_SSID
+    string "Wi-Fi SSID"
+    default "Ahmed"
+
+config AGRISENSE_WIFI_PASSWORD
+    string "Wi-Fi password"
+    default "ahmed4321"
+
+endmenu
