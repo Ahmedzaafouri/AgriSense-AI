@@ -19,7 +19,7 @@ remote MQTT/HTTP telemetry and reconfiguration, Amazon Alexa voice control, dyna
 |       Dual-Core Xtensa LX7 @ 240 MHz | 16 MB Flash | 8 MB Octal PSRAM       |
 |                                                                             |
 |  [Sensors]                                              [Actuators]         |
-|   ├── 10k Potentiometer (GPIO 1 / ADC1_CH0) ──┐          ├── WS2812 RGB LED |
+|   ├── 10k Potentiometer (GPIO 4 / ADC1_CH3) ──┐          ├── WS2812 RGB LED |
 |   └── PC Serial JSON Stream (UART0 / USB) ────┤          │   (GPIO 38/48)   |
 |                                               v          └── Pump/Fan Relay |
 |                                      [Sensor & Control]      (GPIO 2)       |
@@ -35,3 +35,44 @@ remote MQTT/HTTP telemetry and reconfiguration, Amazon Alexa voice control, dyna
 |                                                                             |
 |  [Power Management]: DFS (240MHz <-> 80MHz) + Auto Light-Sleep + Deep-Sleep |
 +-----------------------------------------------------------------------------+
+```
+
+## MQTT telemetry and serial simulation
+
+The ESP32 connects to `broker.emqx.io:1883` using MQTT 3.1.1 and a 60-second
+keepalive. Set Wi-Fi credentials under **AgriSense Wi-Fi** in `menuconfig`;
+runtime values in `g_cfg` take precedence. Credentials are kept in the local
+ignored `sdkconfig`, not in tracked source.
+
+Telemetry is published to `elbahi-sd7x9/device/status` as JSON with the
+temperature, humidity, soil, battery, light, pressure, CO2, wind, uptime, alert,
+and state fields. The ESP32 subscribes to `elbahi-sd7x9/device/cmd` for
+`LED_ON`, `LED_OFF`, `PUMP_ON`, and `PUMP_OFF`.
+
+Run the serial simulator with:
+
+```sh
+python -m pip install pyserial
+python tools/pc_sensor_emulator.py --port /dev/ttyACM0
+```
+
+By default, it sends a reading every second with a random temperature between
+18 and 35 °C; other sensor metrics keep their default values and uptime updates
+automatically. Use `--interval`, `--min-temp`, and `--max-temp` to adjust the
+generated readings. Press Ctrl+C to stop it.
+
+To enter readings manually instead, run with `--manual`:
+
+```sh
+python tools/pc_sensor_emulator.py --port /dev/ttyACM0 --manual
+```
+
+Then enter a full or partial metrics JSON object, for example:
+
+```json
+{"temp":24.5,"hum":55,"soil_temp":21.8,"soil_hum":42,"battery":87,"light":620,"pressure":1013.2,"co2":480,"wind_speed":3.2,"uptime":120,"rain":false,"flood":false,"fire":false,"state":"normal"}
+```
+
+Manual mode accepts full or partial JSON objects, fills omitted fields with
+their previous values, and calculates uptime. The `<temp> <hum>` input format
+is also supported in manual mode.
