@@ -3,3 +3,8 @@ sdkconfig
 sdkconfig.old
 managed_components/
 __pycache__/
+
+# Machine-specific editor and generated dependency state
+.vscode/
+.clangd
+dependencies.lock
