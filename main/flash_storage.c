@@ -16,7 +16,7 @@
  *   B9  SPIFFS mounted with format_if_mount_failed = false; failure is non-fatal
  *   B10 NVS init failure after erase-and-retry is fatal
  *   B11 torn-row tolerance (row validation + incomplete last line closed at boot)
- *   B12 credentials: placeholders here, real values in uncommitted wifi_secrets.h
+ *   B12 Wi-Fi defaults come from Kconfig.
  */
 #include "app_shared.h"
 #include "nvs_flash.h"
@@ -29,17 +29,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <math.h>
-
-/* ---- B12: credentials ------------------------------------------------- */
-#if __has_include("wifi_secrets.h")
-#include "wifi_secrets.h"   /* not committed to Git: defines WIFI_SSID_DEFAULT / WIFI_PASS_DEFAULT */
-#endif
-#ifndef WIFI_SSID_DEFAULT
-#define WIFI_SSID_DEFAULT "YOUR_WIFI_SSID"
-#endif
-#ifndef WIFI_PASS_DEFAULT
-#define WIFI_PASS_DEFAULT "YOUR_WIFI_PASSWORD"
-#endif
 
 static const char *TAG = "STORAGE";
 
@@ -178,9 +167,9 @@ void storage_init_and_load_cfg(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    /* ---- Defaults (B12: placeholders unless wifi_secrets.h exists) ---- */
-    copy_str(g_cfg.wifi_ssid, sizeof(g_cfg.wifi_ssid), WIFI_SSID_DEFAULT);
-    copy_str(g_cfg.wifi_pass, sizeof(g_cfg.wifi_pass), WIFI_PASS_DEFAULT);
+    /* ---- Kconfig defaults (B12) ---------------------------------------- */
+    copy_str(g_cfg.wifi_ssid, sizeof(g_cfg.wifi_ssid), CONFIG_AGRISENSE_WIFI_SSID);
+    copy_str(g_cfg.wifi_pass, sizeof(g_cfg.wifi_pass), CONFIG_AGRISENSE_WIFI_PASSWORD);
     copy_str(g_cfg.mqtt_uri,  sizeof(g_cfg.mqtt_uri),  "mqtt://broker.hivemq.com:1883");
     g_cfg.soil_min_pct    = 35;
     g_cfg.temp_max_c      = 32.0f;
