@@ -16,7 +16,8 @@ Stages (each prints PASS / FAIL / SKIP, exit code is 1 if anything FAILs):
   hil        on a flashed board: boot log (SPIFFS, AI model load), PC
              emulator -> ESP32 serial -> MQTT telemetry for every state,
              on-device AI on the 4 demo images (serial + MQTT requests,
-             bad input), PUMP_ON/PUMP_OFF  (needs --port)            [opt-in]
+             bad input), SPIFFS info/history/upload/delete, NVS config,
+             PUMP_ON/PUMP_OFF  (needs --port)                        [opt-in]
 
 Usage:
   python tools/test_all.py                      # everything that can run here
@@ -56,6 +57,9 @@ BROKER = os.getenv("MQTT_HOST", "broker.emqx.io")
 BROKER_PORT = int(os.getenv("MQTT_PORT", "1883"))
 STATUS_TOPIC = "elbahi-sd7x9/device/status"
 AI_TOPIC = "elbahi-sd7x9/ai/result"
+REPLY_TOPIC = "elbahi-sd7x9/device/reply"
+HISTORY_TOPIC = "elbahi-sd7x9/history/data"
+UPLOAD_PREFIX = "elbahi-sd7x9/device/upload/"
 CMD_TOPIC = "elbahi-sd7x9/device/cmd"
 STATES = ("normal", "rain", "flood", "fire")
 
@@ -111,7 +115,7 @@ def stage_contract(_args) -> str:
     sensor_c = (ROOT / "main" / "sensor_acq.c").read_text(encoding="utf-8")
     net_c = (ROOT / "main" / "net_mqtt.c").read_text(encoding="utf-8")
     parsed = set(re.findall(r'update_\w+\(root,\s*"(\w+)"', sensor_c)) | {"state"}
-    published = set(re.findall(r'add_(?:number|bool)\(root,\s*"(\w+)"', net_c)) | {"state"}
+    published = set(re.findall(r'add_(?:number|bool|float1)\(root,\s*"(\w+)"', net_c)) | {"state"}
 
     emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
     emitted = set(emu.DEFAULT_METRICS)
@@ -314,7 +318,7 @@ def stage_firmware(_args) -> str:
     out = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True,
                          encoding="utf-8", errors="replace", timeout=1800)
     check(out.returncode == 0, "idf.py build failed:\n" + out.stdout[-4000:] + out.stderr[-2000:])
-    m = re.search(r"binary size (0x[0-9a-f]+) bytes.*?(\d+)%\) ?\s*free", out.stdout, re.S)
+    m = re.search(r"smartdevice_project\.bin binary size (0x[0-9a-f]+) bytes.*?\((\d+)%\)", out.stdout, re.S)
     return f"build ok, app {int(m.group(1), 16) // 1024} KB ({m.group(2)}% free)" if m else "build ok"
 
 
@@ -398,17 +402,20 @@ def stage_hil(args) -> str:
     lock = threading.Condition()
 
     def on_message(_c, _u, msg):
-        try:
-            data = json.loads(msg.payload)
-        except ValueError:
-            return
+        if msg.topic == HISTORY_TOPIC:
+            data = {"row": msg.payload.decode(errors="replace")}  # CSV, not JSON
+        else:
+            try:
+                data = json.loads(msg.payload)
+            except ValueError:
+                return
         with lock:
             messages.append((msg.topic, data))
             lock.notify_all()
 
     client = mqtt_client("hil")
     client.on_message = on_message
-    client.subscribe([(STATUS_TOPIC, 1), (AI_TOPIC, 1)])
+    client.subscribe([(STATUS_TOPIC, 1), (AI_TOPIC, 1), (REPLY_TOPIC, 1), (HISTORY_TOPIC, 1)])
 
     logs: list[str] = []
     stop = threading.Event()
@@ -512,7 +519,64 @@ def stage_hil(args) -> str:
             check(res.get("error") == err, f"AI:{bad} -> {res}")
         results.append("MQTT AI + bad input")
 
-        # 5. MQTT pump commands (override every automatic rule).
+        # 5. Storage: SPIFFS info + history.csv, image upload -> AI from SPIFFS, NVS config.
+        def command(c):
+            client.publish(CMD_TOPIC, c, qos=1).wait_for_publish(5)
+
+        def reply(cmd_name, timeout=20):
+            return wait_for(lambda d: d.get("cmd") == cmd_name, timeout, cmd_name, REPLY_TOPIC)
+
+        def after(fn):
+            """Run fn() and return the messages published after it (by index)."""
+            with lock:
+                mark = len(messages)
+            fn()
+            return mark
+
+        command("STORAGE_INFO")
+        info = reply("storage_info")
+        check(info.get("mounted") is True, f"SPIFFS not mounted: {info}")
+        check(info["history_rows"] > 0, "history.csv has no rows")
+
+        mark = after(lambda: command("HISTORY:3"))
+        deadline = time.time() + 20
+        while True:
+            with lock:
+                rows = [d["row"] for tp, d in messages[mark:] if tp == HISTORY_TOPIC]
+            if len(rows) >= 3 or time.time() > deadline:
+                break
+            time.sleep(0.2)
+        check(len(rows) == 3 and all(r.count(",") == 4 for r in rows), f"history rows: {rows}")
+
+        img = MODEL_DIR / "dataset" / "val" / "flood" / "flood_005.jpg"
+        name = "hil_flood.jpg"
+        client.publish(UPLOAD_PREFIX + name, img.read_bytes(), qos=1).wait_for_publish(10)
+        up = wait_for(lambda d: d.get("cmd") == "upload" and d.get("image") == name, 30, "upload", REPLY_TOPIC)
+        check(up.get("ok") is True and up.get("bytes") == img.stat().st_size, f"upload: {up}")
+        command(f"AI:{name}")
+        res = wait_for(lambda d: d.get("image") == name, 30, f"AI {name}", AI_TOPIC)
+        check(res.get("source") == "spiffs" and res.get("class") == "flood", f"AI on uploaded image: {res}")
+        command("IMAGES")
+        imgs = reply("images")
+        check(any(i["name"] == name for i in imgs["images"]), f"{name} not listed: {imgs}")
+        command(f"DELETE_IMG:{name}")
+        check(reply("delete_image").get("ok") is True, "delete failed")
+        client.publish(UPLOAD_PREFIX + "bad$name.jpg", b"x", qos=1).wait_for_publish(5)
+        bad = wait_for(lambda d: d.get("cmd") == "upload" and d.get("image") == "bad$name.jpg",
+                       20, "bad upload", REPLY_TOPIC)
+        check(bad.get("error") == "invalid_filename", f"bad upload name accepted: {bad}")
+
+        command("CFG?")
+        cfg = reply("config")
+        command('CFG:{"soil_min":500}')
+        check(reply("config").get("error") == "out_of_range", "config range not checked")
+        restore = {k: cfg[k] for k in ("soil_min", "temp_max", "period")}
+        command("CFG:" + json.dumps(restore))
+        saved = reply("config")
+        check(all(saved[k] == v for k, v in restore.items()), f"config round-trip: {saved}")
+        results.append(f"storage ({info['history_rows']} history rows, upload+AI+delete, NVS config)")
+
+        # 6. MQTT pump commands (override every automatic rule).
         for cmd, want in (("PUMP_ON", True), ("PUMP_OFF", False)):
             client.publish(CMD_TOPIC, cmd, qos=1).wait_for_publish(5)
             got = wait_for(lambda x, want=want: x.get("pump") is want, 20, cmd)

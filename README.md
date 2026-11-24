@@ -129,6 +129,46 @@ idf.py build
 idf.py -p COM6 flash monitor  # use the UART (CH343/CP210x) USB port
 ```
 
+## Test console (web interface)
+
+One page to drive and watch the whole system: serial log, the PC sensor
+emulator, live MQTT telemetry, on-device AI (demo images or your own photo,
+compared with the PC model), SPIFFS/NVS storage and the test suite.
+
+```sh
+pip install paho-mqtt pyserial onnxruntime numpy pillow
+python tools/test_console/server.py --port COM6    # then open http://localhost:8080
+```
+
+| Panel | What you can do |
+|---|---|
+| Device | pick/connect the serial port, reset the board, pump/LED commands, `AUTO` |
+| Live telemetry | every field of `device/status`, state badge, pump, AI result, temp/humidity chart |
+| Sensor emulator | `pc_sensor_emulator` from the page: edit any metric, Normal/Rain/Flood/Fire presets, random temperature stream |
+| AI vision | classify the 4 demo images (MQTT or serial) or upload a photo to `/storage/images` and classify it on the ESP32, side by side with the PC ONNX model |
+| Storage | SPIFFS usage, last N rows of `history.csv`, list/delete images, read/save the NVS config (survives a reset) |
+| MQTT / Serial | raw logs of `elbahi-sd7x9/#` and the serial port, send any command or line |
+| Test suite | run any `test_all.py` stage; `hil` borrows the serial port and gives it back |
+
+The server only listens on `127.0.0.1`.
+
+### Device commands (`elbahi-sd7x9/device/cmd`)
+
+| Command | Reply |
+|---|---|
+| `LED_ON`, `LED_OFF`, `PUMP_ON`, `PUMP_OFF` | override the automatic rules |
+| `AUTO` | give pump and LED back to the automatic rules |
+| `AI:<name>.jpg` | result on `elbahi-sd7x9/ai/result` |
+| `TELEMETRY` | publish `device/status` now |
+| `STORAGE_INFO` | `{"cmd":"storage_info","total":…,"used":…,"history_rows":…,"images":…}` on `device/reply` |
+| `HISTORY:<n>` | last n (≤ 50) `history.csv` rows, one per message on `elbahi-sd7x9/history/data` |
+| `IMAGES`, `DELETE_IMG:<name>.jpg` | image list / delete result on `device/reply` |
+| `CFG?`, `CFG:{"soil_min":35,"temp_max":32,"period":5}` | config read / validated, saved to NVS, echoed on `device/reply` |
+
+Upload a JPEG (≤ 80 KB, name ≤ 20 chars) by publishing its bytes to
+`elbahi-sd7x9/device/upload/<name>.jpg`; the ESP32 stores it in
+`/storage/images/` and answers `{"cmd":"upload","ok":true,…}` on `device/reply`.
+
 ## Testing everything
 
 `tools/test_all.py` runs every check in one go and prints PASS / FAIL / SKIP
@@ -153,4 +193,4 @@ python tools/test_all.py --only web,e2e # selected stages
 | `android` | Gradle unit tests (skipped without Java) |
 | `firmware` | `idf.py build` (uses an exported ESP-IDF, or finds the Windows installer's profile) |
 | `e2e` | simulator → `broker.emqx.io` → web server → `/api/status`, on a private random topic |
-| `hil` | on a flashed board: boot log (SPIFFS + model load), serial emulator → ESP32 → MQTT for all 4 states, on-device AI on the 4 demo images (serial and MQTT, bad input), `PUMP_ON`/`PUMP_OFF` |
+| `hil` | on a flashed board: boot log (SPIFFS + model load), serial emulator → ESP32 → MQTT for all 4 states, on-device AI on the 4 demo images (serial and MQTT, bad input), storage (info, history, upload → AI from SPIFFS → delete, NVS config), `PUMP_ON`/`PUMP_OFF` |

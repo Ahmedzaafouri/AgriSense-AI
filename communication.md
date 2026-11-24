@@ -12,7 +12,10 @@ needed and usernames/passwords are ignored, so never publish sensitive data.
 | Topic | Direction |
 |---|---|
 | `elbahi-sd7x9/device/status` | ESP32 → dashboard |
-| `elbahi-sd7x9/device/cmd` | dashboard → ESP32 (`LED_ON`, `LED_OFF`, `PUMP_ON`, `PUMP_OFF`, `AI:<image>.jpg`) |
+| `elbahi-sd7x9/device/cmd` | dashboard → ESP32 (`LED_ON`, `LED_OFF`, `PUMP_ON`, `PUMP_OFF`, `AUTO`, `AI:<image>.jpg`, `TELEMETRY`, `STORAGE_INFO`, `HISTORY:<n>`, `IMAGES`, `DELETE_IMG:<image>`, `CFG?`, `CFG:{json}`) — see README |
+| `elbahi-sd7x9/device/reply` | ESP32 → dashboard: JSON replies to storage/config commands |
+| `elbahi-sd7x9/device/upload/<image>.jpg` | dashboard → ESP32: raw JPEG bytes stored in `/storage/images/` |
+| `elbahi-sd7x9/history/data` | ESP32 → dashboard: `history.csv` rows (`uptime_s,soil_pct,temp_c,hum_pct,pump_on`) |
 | `elbahi-sd7x9/ai/result` | ESP32 → dashboard: on-device classifier result (`class`, `score`, `ms`, `executed_order`) |
 
 The random `elbahi-sd7x9` prefix avoids collisions; change it on both sides together.

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgriSense Test Console</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 22V11M12 11C12 6 8 3 3 3c0 5 4 8 9 8Zm0 0c0-4 3-7 9-7 0 4-3 7-9 7Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </span>
+    <div>
+      <h1>AgriSense Test Console</h1>
+      <p class="sub">ESP32-S3 · serial · MQTT · storage · on-device AI</p>
+    </div>
+  </div>
+  <div class="pills">
+    <span class="pill" id="pill-serial"><i></i>Serial</span>
+    <span class="pill" id="pill-mqtt"><i></i>MQTT</span>
+    <span class="pill" id="pill-device"><i></i>Device</span>
+  </div>
+</header>
+
+<main class="grid">
+
+  <!-- Device connection -->
+  <section class="card" id="card-device">
+    <h2>Device</h2>
+    <div class="row">
+      <select id="port"></select>
+      <button class="ghost" id="ports-refresh" title="Refresh ports">↻</button>
+      <button id="serial-connect">Connect</button>
+      <button class="ghost" id="serial-disconnect">Disconnect</button>
+    </div>
+    <div class="row">
+      <button class="ghost" id="serial-reset">Reset board</button>
+      <button class="ghost" data-cmd="TELEMETRY">Ask telemetry</button>
+    </div>
+    <h3>Actuators (MQTT)</h3>
+    <div class="row wrap">
+      <button class="ghost" data-cmd="PUMP_ON">Pump on</button>
+      <button class="ghost" data-cmd="PUMP_OFF">Pump off</button>
+      <button class="ghost" data-cmd="LED_ON">LED on</button>
+      <button class="ghost" data-cmd="LED_OFF">LED off</button>
+      <button class="ghost" data-cmd="AUTO" title="Give pump and LED back to the automatic rules">Auto mode</button>
+    </div>
+    <p class="hint">Plug the board's <b>UART</b> USB port (CH343 / CP210x). The serial port is shared by the log, the emulator and serial AI requests.</p>
+  </section>
+
+  <!-- Telemetry -->
+  <section class="card span2" id="card-telemetry">
+    <div class="card-head">
+      <h2>Live telemetry</h2>
+      <span class="muted" id="tel-age">waiting for elbahi-sd7x9/device/status…</span>
+    </div>
+    <div class="state-row">
+      <span class="state-badge" id="tel-state">—</span>
+      <span class="chip" id="tel-pump">pump —</span>
+      <span class="chip" id="tel-ai">AI —</span>
+    </div>
+    <div class="tiles" id="tiles"></div>
+    <canvas id="chart" height="140" aria-label="Temperature and humidity history"></canvas>
+    <div class="legend"><span class="sw sw-a"></span>temp °C <span class="sw sw-b"></span>humidity %</div>
+  </section>
+
+  <!-- Emulator -->
+  <section class="card span2" id="card-emulator">
+    <div class="card-head">
+      <h2>Sensor emulator <span class="muted">pc_sensor_emulator → serial</span></h2>
+      <span class="chip" id="emu-auto-chip">manual</span>
+    </div>
+    <div class="row wrap presets">
+      <span class="muted">Presets</span>
+      <button class="ghost preset" data-state="normal">Normal</button>
+      <button class="ghost preset" data-state="rain">Rain</button>
+      <button class="ghost preset" data-state="flood">Flood</button>
+      <button class="ghost preset" data-state="fire">Fire</button>
+      <button class="ghost" id="emu-lowbat" title="battery ≤ 10 % sends the ESP32 into deep sleep">Low battery</button>
+    </div>
+    <form id="emu-form" class="fields"></form>
+    <div class="row wrap">
+      <button id="emu-send">Send reading</button>
+      <span class="sep"></span>
+      <label>every <input type="number" id="emu-interval" value="1" min="0.2" step="0.1"> s</label>
+      <label>temp <input type="number" id="emu-min" value="18" step="0.5"> –
+        <input type="number" id="emu-max" value="35" step="0.5"> °C</label>
+      <button class="ghost" id="emu-auto">Start random</button>
+    </div>
+  </section>
+
+  <!-- AI -->
+  <section class="card span2" id="card-ai">
+    <div class="card-head">
+      <h2>AI vision <span class="muted">farm_cls · fire / flood / normal / rain</span></h2>
+    </div>
+    <div class="demos" id="demos"></div>
+    <div class="upload">
+      <label class="drop" id="drop">
+        <input type="file" id="ai-file" accept="image/*" hidden>
+        <img id="ai-preview" alt="" hidden>
+        <span id="drop-text">Drop or choose your own image<br><small>resized to 240 px JPEG in the browser</small></span>
+      </label>
+      <div class="upload-side">
+        <label>Name on ESP32 <input id="ai-name" value="photo.jpg" maxlength="20"></label>
+        <div class="row wrap">
+          <button id="ai-upload" disabled>Upload to storage + classify on ESP32</button>
+          <button class="ghost" id="ai-pc" disabled>PC model only</button>
+        </div>
+        <div id="ai-compare" class="compare"></div>
+      </div>
+    </div>
+    <h3>Results</h3>
+    <div class="table-wrap">
+      <table class="results">
+        <thead><tr><th>Time</th><th>Image</th><th>Where</th><th>Class</th><th>Score</th><th>ms</th><th>Order</th></tr></thead>
+        <tbody id="ai-results"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Storage -->
+  <section class="card span2" id="card-storage">
+    <div class="card-head"><h2>Storage <span class="muted">SPIFFS + NVS</span></h2></div>
+    <div class="row wrap">
+      <button class="ghost" data-cmd="STORAGE_INFO">Storage info</button>
+      <label>last <input type="number" id="hist-n" value="10" min="1" max="50"> rows</label>
+      <button class="ghost" id="hist-btn">Read history.csv</button>
+      <button class="ghost" data-cmd="IMAGES">List images</button>
+    </div>
+    <div class="storage-grid">
+      <div>
+        <div class="meter"><div id="sp-bar"></div></div>
+        <dl class="kv" id="sp-info"><dt>status</dt><dd>press “Storage info”</dd></dl>
+        <h3>Images in /storage/images</h3>
+        <ul class="images" id="sp-images"><li class="muted">press “List images”</li></ul>
+      </div>
+      <div>
+        <h3>Config in NVS</h3>
+        <div class="fields small">
+          <label>soil_min % <input type="number" id="cfg-soil" min="0" max="100"></label>
+          <label>temp_max °C <input type="number" id="cfg-temp" step="0.1" min="-20" max="80"></label>
+          <label>period s <input type="number" id="cfg-period" min="1" max="3600"></label>
+        </div>
+        <div class="row wrap">
+          <button class="ghost" data-cmd="CFG?">Read</button>
+          <button class="ghost" id="cfg-save">Save to NVS</button>
+        </div>
+        <p class="hint">Save, then <b>Reset board</b> and Read again to check it persists.</p>
+        <h3>history.csv</h3>
+        <div class="table-wrap short">
+          <table><thead><tr><th>uptime_s</th><th>soil %</th><th>temp °C</th><th>hum %</th><th>pump</th></tr></thead>
+          <tbody id="hist-rows"></tbody></table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tests -->
+  <section class="card span2" id="card-tests">
+    <div class="card-head">
+      <h2>Test suite <span class="muted">tools/test_all.py</span></h2>
+      <span class="chip" id="test-summary">idle</span>
+    </div>
+    <div class="row wrap" id="stages"></div>
+    <div class="row wrap">
+      <label class="check"><input type="checkbox" id="test-offline"> offline</label>
+      <button id="test-run">Run selected</button>
+      <button class="ghost" id="test-all">Select all</button>
+      <button class="ghost" id="test-stop">Stop</button>
+    </div>
+    <p class="hint">The <b>hil</b> stage borrows the serial port and gives it back when done.</p>
+    <ul class="stage-results" id="stage-results"></ul>
+    <pre class="log" id="test-log"></pre>
+  </section>
+
+  <!-- MQTT -->
+  <section class="card span2" id="card-mqtt">
+    <div class="card-head">
+      <h2>MQTT <span class="muted">elbahi-sd7x9/#</span></h2>
+      <label class="check"><input type="checkbox" id="mqtt-hide-status"> hide status</label>
+    </div>
+    <form class="row" id="mqtt-form">
+      <input id="mqtt-cmd" placeholder="command for device/cmd, e.g. AI:fire.jpg, HISTORY:5, CFG?" autocomplete="off">
+      <button>Publish</button>
+    </form>
+    <div class="log mqtt" id="mqtt-log"></div>
+  </section>
+
+  <!-- Serial -->
+  <section class="card span2" id="card-serial">
+    <div class="card-head">
+      <h2>Serial console</h2>
+      <div class="row">
+        <input id="serial-filter" placeholder="filter (e.g. AI_FARM|STORAGE)">
+        <button class="ghost" id="serial-clear">Clear</button>
+      </div>
+    </div>
+    <div class="log serial" id="serial-log"></div>
+    <form class="row" id="serial-form">
+      <input id="serial-line" placeholder='raw line to the ESP32, e.g. {"ai":"rain.jpg"}' autocomplete="off">
+      <button>Send</button>
+    </form>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

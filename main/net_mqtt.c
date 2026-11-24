@@ -7,6 +7,8 @@
 #include "mqtt_client.h"
 #include "sdkconfig.h"
 #include <stdio.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MQTT_BROKER_URI "mqtt://broker.emqx.io:1883"
@@ -23,8 +25,120 @@ static bool add_number(cJSON *root, const char *key, double value) {
     return cJSON_AddNumberToObject(root, key, value) != NULL;
 }
 
+/* floats -> 1 decimal, so JSON shows 21.8 instead of 21.799999237060547 */
+static bool add_float1(cJSON *root, const char *key, float value) {
+    return add_number(root, key, round((double)value * 10.0) / 10.0);
+}
+
 static bool add_bool(cJSON *root, const char *key, bool value) {
     return cJSON_AddBoolToObject(root, key, value) != NULL;
+}
+
+static void publish_config(void) {
+    char payload[160];
+    snprintf(payload, sizeof(payload),
+             "{\"cmd\":\"config\",\"soil_min\":%d,\"temp_max\":%.1f,\"period\":%d}",
+             g_cfg.soil_min_pct, g_cfg.temp_max_c, g_cfg.sample_period_s);
+    net_publish_msg(AGRI_REPLY_TOPIC, payload);
+}
+
+/* CFG:{"soil_min":30,"temp_max":33.5,"period":5} -> validate, apply, save to NVS */
+static void apply_config(const char *json) {
+    cJSON *root = cJSON_Parse(json);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        net_publish_msg(AGRI_REPLY_TOPIC, "{\"cmd\":\"config\",\"error\":\"invalid_json\"}");
+        return;
+    }
+    const cJSON *soil = cJSON_GetObjectItemCaseSensitive(root, "soil_min");
+    const cJSON *temp = cJSON_GetObjectItemCaseSensitive(root, "temp_max");
+    const cJSON *period = cJSON_GetObjectItemCaseSensitive(root, "period");
+    bool ok = (soil == NULL || (cJSON_IsNumber(soil) && soil->valuedouble >= 0 && soil->valuedouble <= 100)) &&
+              (temp == NULL || (cJSON_IsNumber(temp) && temp->valuedouble >= -20 && temp->valuedouble <= 80)) &&
+              (period == NULL || (cJSON_IsNumber(period) && period->valuedouble >= 1 && period->valuedouble <= 3600));
+    if (ok) {
+        if (soil) g_cfg.soil_min_pct = (int)soil->valuedouble;
+        if (temp) g_cfg.temp_max_c = (float)temp->valuedouble;
+        if (period) g_cfg.sample_period_s = (int)period->valuedouble;
+        storage_save_cfg();
+        publish_config();
+    } else {
+        net_publish_msg(AGRI_REPLY_TOPIC, "{\"cmd\":\"config\",\"error\":\"out_of_range\"}");
+    }
+    cJSON_Delete(root);
+}
+
+static void handle_command(const char *cmd) {
+    if (strcmp(cmd, "LED_ON") == 0 || strcmp(cmd, "LED_OFF") == 0) {
+        g_state.mqtt_led_override = true;
+        g_state.mqtt_led_on = strcmp(cmd, "LED_ON") == 0;
+        uint8_t level = g_state.mqtt_led_on ? 40 : 0;
+        actuators_set_rgb(level, level, level);
+    } else if (strcmp(cmd, "PUMP_ON") == 0 || strcmp(cmd, "PUMP_OFF") == 0) {
+        g_state.mqtt_pump_override = true;
+        g_state.mqtt_pump_on = strcmp(cmd, "PUMP_ON") == 0;
+        actuators_set_pump(g_state.mqtt_pump_on);
+    } else if (strcmp(cmd, "AUTO") == 0) {
+        // give pump and LED back to the automatic rules
+        g_state.mqtt_pump_override = false;
+        g_state.mqtt_led_override = false;
+    } else if (strncmp(cmd, "AI:", 3) == 0) {
+        ai_request_image(cmd + 3);  // classify /storage/images/<file> (or demo image)
+    } else if (strcmp(cmd, "STORAGE_INFO") == 0) {
+        storage_publish_info();
+    } else if (strncmp(cmd, "HISTORY:", 8) == 0) {
+        int n = atoi(cmd + 8);
+        storage_publish_history(n > 50 ? 50 : n);
+    } else if (strcmp(cmd, "IMAGES") == 0) {
+        storage_list_images();
+    } else if (strncmp(cmd, "DELETE_IMG:", 11) == 0) {
+        storage_delete_image(cmd + 11);
+    } else if (strcmp(cmd, "CFG?") == 0) {
+        publish_config();
+    } else if (strncmp(cmd, "CFG:", 4) == 0) {
+        apply_config(cmd + 4);
+    } else if (strcmp(cmd, "TELEMETRY") == 0) {
+        net_publish_telemetry();
+    } else {
+        ESP_LOGW(TAG, "Ignoring unknown MQTT command: %s", cmd);
+    }
+}
+
+/* Image upload: a JPEG published on AGRI_UPLOAD_TOPIC_PREFIX<name>.jpg arrives
+ * in several MQTT_EVENT_DATA chunks; only the first one carries the topic. */
+static bool s_upload_active;
+
+static void handle_data(esp_mqtt_event_handle_t event) {
+    const size_t prefix_len = strlen(AGRI_UPLOAD_TOPIC_PREFIX);
+    if (event->current_data_offset == 0) {
+        s_upload_active = false;
+        if (event->topic_len > (int)prefix_len && event->topic_len < (int)prefix_len + 32 &&
+            memcmp(event->topic, AGRI_UPLOAD_TOPIC_PREFIX, prefix_len) == 0) {
+            char name[32];
+            memcpy(name, event->topic + prefix_len, (size_t)event->topic_len - prefix_len);
+            name[event->topic_len - prefix_len] = '\0';
+            s_upload_active = storage_image_begin(name, event->total_data_len);
+        } else if (event->topic_len == (int)strlen(MQTT_COMMAND_TOPIC) &&
+                   memcmp(event->topic, MQTT_COMMAND_TOPIC, (size_t)event->topic_len) == 0) {
+            if (event->data_len != event->total_data_len || event->data_len >= 256) {
+                ESP_LOGW(TAG, "Ignoring oversized MQTT command");
+                return;
+            }
+            char cmd[256];
+            memcpy(cmd, event->data, (size_t)event->data_len);
+            cmd[event->data_len] = '\0';
+            handle_command(cmd);
+            return;
+        }
+    }
+    if (s_upload_active) {
+        bool last = event->current_data_offset + event->data_len >= event->total_data_len;
+        bool ok = storage_image_write(event->data, (size_t)event->data_len);
+        if (!ok || last) {
+            storage_image_end(ok);
+            s_upload_active = false;
+        }
+    }
 }
 
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
@@ -34,51 +148,22 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
     esp_mqtt_event_handle_t event = event_data;
 
     switch ((esp_mqtt_event_id_t)event_id) {
-    case MQTT_EVENT_CONNECTED: {
+    case MQTT_EVENT_CONNECTED:
         ESP_LOGI(TAG, "Connected to MQTT broker");
-        int message_id = esp_mqtt_client_subscribe(mqtt_client, MQTT_COMMAND_TOPIC, 1);
-        if (message_id < 0) {
-            ESP_LOGE(TAG, "Failed to subscribe to %s", MQTT_COMMAND_TOPIC);
+        if (esp_mqtt_client_subscribe(mqtt_client, MQTT_COMMAND_TOPIC, 1) < 0 ||
+            esp_mqtt_client_subscribe(mqtt_client, AGRI_UPLOAD_TOPIC_PREFIX "+", 1) < 0) {
+            ESP_LOGE(TAG, "Failed to subscribe to command/upload topics");
         }
         break;
-    }
     case MQTT_EVENT_DISCONNECTED:
         ESP_LOGW(TAG, "Disconnected from MQTT broker");
+        if (s_upload_active) {
+            storage_image_end(false);
+            s_upload_active = false;
+        }
         break;
     case MQTT_EVENT_DATA:
-        if (event->topic_len == (int)strlen(MQTT_COMMAND_TOPIC) &&
-            memcmp(event->topic, MQTT_COMMAND_TOPIC, (size_t)event->topic_len) == 0) {
-            if (event->data_len == (int)strlen("LED_ON") &&
-                memcmp(event->data, "LED_ON", (size_t)event->data_len) == 0) {
-                g_state.mqtt_led_override = true;
-                g_state.mqtt_led_on = true;
-                actuators_set_rgb(40, 40, 40);
-            } else if (event->data_len == (int)strlen("LED_OFF") &&
-                       memcmp(event->data, "LED_OFF", (size_t)event->data_len) == 0) {
-                g_state.mqtt_led_override = true;
-                g_state.mqtt_led_on = false;
-                actuators_set_rgb(0, 0, 0);
-            } else if (event->data_len == (int)strlen("PUMP_ON") &&
-                       memcmp(event->data, "PUMP_ON", (size_t)event->data_len) == 0) {
-                g_state.mqtt_pump_override = true;
-                g_state.mqtt_pump_on = true;
-                actuators_set_pump(true);
-            } else if (event->data_len == (int)strlen("PUMP_OFF") &&
-                       memcmp(event->data, "PUMP_OFF", (size_t)event->data_len) == 0) {
-                g_state.mqtt_pump_override = true;
-                g_state.mqtt_pump_on = false;
-                actuators_set_pump(false);
-            } else if (event->data_len > 3 && event->data_len < 64 &&
-                       memcmp(event->data, "AI:", 3) == 0) {
-                // "AI:<file>.jpg" -> classify /storage/images/<file> (or demo image)
-                char filename[64];
-                memcpy(filename, event->data + 3, (size_t)event->data_len - 3);
-                filename[event->data_len - 3] = '\0';
-                ai_request_image(filename);
-            } else {
-                ESP_LOGW(TAG, "Ignoring unknown MQTT command");
-            }
-        }
+        handle_data(event);
         break;
     case MQTT_EVENT_ERROR:
         ESP_LOGE(TAG, "MQTT transport error");
@@ -186,22 +271,22 @@ void net_publish_telemetry(void) {
         return;
     }
 
-    if (!add_number(root, "temp", g_state.temp_c) ||
-        !add_number(root, "hum", g_state.hum_pct) ||
-        !add_number(root, "soil_temp", g_state.soil_temp_c) ||
+    if (!add_float1(root, "temp", g_state.temp_c) ||
+        !add_float1(root, "hum", g_state.hum_pct) ||
+        !add_float1(root, "soil_temp", g_state.soil_temp_c) ||
         !add_number(root, "soil_hum", g_state.soil_pct) ||
         !add_number(root, "battery", g_state.battery_pct) ||
         !add_number(root, "light", g_state.light_lux) ||
-        !add_number(root, "pressure", g_state.pressure_hpa) ||
+        !add_float1(root, "pressure", g_state.pressure_hpa) ||
         !add_number(root, "co2", g_state.co2_ppm) ||
-        !add_number(root, "wind_speed", g_state.wind_speed_mps) ||
+        !add_float1(root, "wind_speed", g_state.wind_speed_mps) ||
         !add_number(root, "uptime", g_state.uptime_s) ||
         !add_bool(root, "rain", g_state.rain) ||
         !add_bool(root, "flood", g_state.flood) ||
         !add_bool(root, "fire", g_state.fire) ||
         !add_bool(root, "pump", g_state.pump_on) ||
         cJSON_AddStringToObject(root, "ai_class", g_state.ai_class) == NULL ||
-        !add_number(root, "ai_score", g_state.ai_score) ||
+        !add_number(root, "ai_score", round((double)g_state.ai_score * 1000.0) / 1000.0) ||
         cJSON_AddStringToObject(root, "ai_cmd", g_state.last_ai_cmd) == NULL ||
         cJSON_AddStringToObject(root, "state", g_state.state) == NULL) {
         cJSON_Delete(root);

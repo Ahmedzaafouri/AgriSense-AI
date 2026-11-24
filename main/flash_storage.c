@@ -29,6 +29,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <math.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 static const char *TAG = "STORAGE";
 
@@ -37,7 +39,7 @@ static const char *TAG = "STORAGE";
 #define SPIFFS_LABEL         "storage"
 #define HISTORY_PATH         "/storage/history.csv"
 #define HISTORY_HEADER       "uptime_s,soil_pct,temp_c,hum_pct,pump_on\n"
-#define HISTORY_TOPIC        "agrisense/history/data"
+#define HISTORY_TOPIC        AGRI_HISTORY_TOPIC
 
 /* ---- B2: capacity guard ----------------------------------------------- */
 #define CAPACITY_CHECK_EVERY 100   /* appends between two checks            */
@@ -330,4 +332,189 @@ void storage_publish_history(int max_lines)
     fclose(f);
     ESP_LOGI(TAG, "Published %d history row(s) (requested %d, %d valid in file)",
              sent, max_lines, total);
+}
+
+/* ------------------------------------------------------------------------
+ * Test / maintenance commands (MQTT "STORAGE_INFO", "IMAGES", uploads)
+ * Replies go to AGRI_REPLY_TOPIC as one JSON object.
+ * --------------------------------------------------------------------- */
+
+#define IMAGES_PREFIX        "images/"          /* SPIFFS is flat: "images/x.jpg" */
+#define IMAGES_DIR           SPIFFS_BASE_PATH "/" IMAGES_PREFIX
+#define UPLOAD_TMP_PATH      SPIFFS_BASE_PATH "/upload.tmp"
+#define MAX_IMAGE_NAME       20                 /* SPIFFS object names are <= 31 chars */
+#define MAX_IMAGE_BYTES      (80 * 1024)        /* same limit as the AI loader */
+
+static FILE  *s_up_file;
+static char   s_up_name[MAX_IMAGE_NAME + 1];
+static size_t s_up_bytes;
+
+static void reply(const char *json)
+{
+    net_publish_msg(AGRI_REPLY_TOPIC, json);
+}
+
+static bool image_name_ok(const char *name)
+{
+    size_t len = strnlen(name, MAX_IMAGE_NAME + 1);
+    if (len < 5 || len > MAX_IMAGE_NAME || strcmp(name + len - 4, ".jpg") != 0) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        if (!allowed || (c == '.' && name[i + 1] == '.')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void storage_publish_info(void)
+{
+    char json[256];
+    if (!s_spiffs_ok) {
+        reply("{\"cmd\":\"storage_info\",\"mounted\":false}");
+        return;
+    }
+    size_t total = 0, used = 0;
+    esp_spiffs_info(SPIFFS_LABEL, &total, &used);
+
+    int rows = 0;
+    long history_bytes = 0;
+    FILE *f = fopen(HISTORY_PATH, "r");
+    if (f) {
+        char row[ROW_BUF_SIZE];
+        while (read_next_valid_row(f, row, sizeof(row))) {
+            rows++;
+        }
+        history_bytes = ftell(f);
+        fclose(f);
+    }
+
+    int images = 0;
+    DIR *dir = opendir(SPIFFS_BASE_PATH);
+    if (dir) {
+        struct dirent *e;
+        while ((e = readdir(dir)) != NULL) {
+            if (strncmp(e->d_name, IMAGES_PREFIX, strlen(IMAGES_PREFIX)) == 0) {
+                images++;
+            }
+        }
+        closedir(dir);
+    }
+
+    snprintf(json, sizeof(json),
+             "{\"cmd\":\"storage_info\",\"mounted\":true,\"total\":%u,\"used\":%u,"
+             "\"history_rows\":%d,\"history_bytes\":%ld,\"images\":%d,\"logging_stopped\":%s}",
+             (unsigned)total, (unsigned)used, rows, history_bytes, images,
+             s_logging_stopped ? "true" : "false");
+    reply(json);
+}
+
+void storage_list_images(void)
+{
+    char json[768];
+    int n = snprintf(json, sizeof(json), "{\"cmd\":\"images\",\"images\":[");
+    DIR *dir = s_spiffs_ok ? opendir(SPIFFS_BASE_PATH) : NULL;
+    bool first = true;
+    if (dir) {
+        struct dirent *e;
+        while ((e = readdir(dir)) != NULL && n < (int)sizeof(json) - 64) {
+            if (strncmp(e->d_name, IMAGES_PREFIX, strlen(IMAGES_PREFIX)) != 0) {
+                continue;
+            }
+            char path[sizeof(SPIFFS_BASE_PATH) + sizeof(e->d_name) + 1];
+            struct stat st = {0};
+            snprintf(path, sizeof(path), SPIFFS_BASE_PATH "/%s", e->d_name);
+            stat(path, &st);
+            n += snprintf(json + n, sizeof(json) - n, "%s{\"name\":\"%s\",\"bytes\":%ld}",
+                          first ? "" : ",", e->d_name + strlen(IMAGES_PREFIX), (long)st.st_size);
+            first = false;
+        }
+        closedir(dir);
+    }
+    snprintf(json + n, sizeof(json) - n, "]}");
+    reply(json);
+}
+
+void storage_delete_image(const char *name)
+{
+    char json[96];
+    char path[64];
+    bool ok = s_spiffs_ok && image_name_ok(name);
+    if (ok) {
+        snprintf(path, sizeof(path), IMAGES_DIR "%s", name);
+        ok = remove(path) == 0;
+    }
+    snprintf(json, sizeof(json), "{\"cmd\":\"delete_image\",\"image\":\"%.20s\",\"ok\":%s}",
+             name, ok ? "true" : "false");
+    reply(json);
+}
+
+bool storage_image_begin(const char *name, int total_len)
+{
+    char json[128];
+    const char *err = NULL;
+    if (!s_spiffs_ok) {
+        err = "spiffs_not_mounted";
+    } else if (!image_name_ok(name)) {
+        err = "invalid_filename";
+    } else if (total_len <= 0 || total_len > MAX_IMAGE_BYTES) {
+        err = "invalid_size";
+    } else {
+        if (s_up_file) {
+            fclose(s_up_file);
+        }
+        s_up_file = fopen(UPLOAD_TMP_PATH, "wb");
+        if (!s_up_file) {
+            err = "open_failed";
+        }
+    }
+    if (err) {
+        snprintf(json, sizeof(json), "{\"cmd\":\"upload\",\"image\":\"%.20s\",\"ok\":false,\"error\":\"%s\"}",
+                 name, err);
+        reply(json);
+        ESP_LOGW(TAG, "Upload of %.20s rejected: %s", name, err);
+        return false;
+    }
+    copy_str(s_up_name, sizeof(s_up_name), name);
+    s_up_bytes = 0;
+    ESP_LOGI(TAG, "Receiving image %s (%d bytes)", name, total_len);
+    return true;
+}
+
+bool storage_image_write(const char *data, size_t len)
+{
+    if (!s_up_file || fwrite(data, 1, len, s_up_file) != len) {
+        return false;
+    }
+    s_up_bytes += len;
+    return true;
+}
+
+void storage_image_end(bool ok)
+{
+    char json[128];
+    char path[64];
+    if (s_up_file) {
+        ok = (fclose(s_up_file) == 0) && ok;
+        s_up_file = NULL;
+    } else {
+        ok = false;
+    }
+    if (ok) {
+        snprintf(path, sizeof(path), IMAGES_DIR "%s", s_up_name);
+        remove(path);                                   /* replace an older copy */
+        ok = rename(UPLOAD_TMP_PATH, path) == 0;
+    }
+    if (!ok) {
+        remove(UPLOAD_TMP_PATH);
+    }
+    snprintf(json, sizeof(json), "{\"cmd\":\"upload\",\"image\":\"%s\",\"bytes\":%u,\"ok\":%s}",
+             s_up_name, (unsigned)s_up_bytes, ok ? "true" : "false");
+    reply(json);
+    ESP_LOGI(TAG, "Image %s %s (%u bytes)", s_up_name, ok ? "stored" : "upload failed",
+             (unsigned)s_up_bytes);
 }
