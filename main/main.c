@@ -42,7 +42,7 @@ static void power_management_init(void) {
     esp_pm_config_t pm_cfg = {
         .max_freq_mhz = 240,
         .min_freq_mhz = 80,
-        .light_sleep_enable = true/// Set to true to enable light sleep when no locks are taken
+        .light_sleep_enable = false/// Set to true to enable light sleep when no locks are taken
     };
     ESP_ERROR_CHECK(esp_pm_configure(&pm_cfg));
     ESP_LOGI(TAG, "Power Management enabled: DFS (80-240MHz) + Automatic Light-Sleep");
@@ -100,7 +100,7 @@ void app_main(void) {
         }
         storage_append_history();
         net_publish_telemetry();
-        esp_pm_dump_locks(stdout);
+        //esp_pm_dump_locks(stdout);  for enabling the light sleep 
 
         vTaskDelay(pdMS_TO_TICKS(g_cfg.sample_period_s * 1000));
     }

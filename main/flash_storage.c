@@ -204,7 +204,7 @@ void storage_init_and_load_cfg(void)
         .base_path              = SPIFFS_BASE_PATH,
         .partition_label        = SPIFFS_LABEL,
         .max_files              = 8,
-        .format_if_mount_failed = false,
+        .format_if_mount_failed = true,
     };
     esp_err_t sret = esp_vfs_spiffs_register(&spiffs_cfg);
     if (sret != ESP_OK) {
