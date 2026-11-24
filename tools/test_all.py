@@ -4,11 +4,11 @@
 Stages (each prints PASS / FAIL / SKIP, exit code is 1 if anything FAILs):
 
   contract   firmware <-> emulator <-> dashboards agree on JSON keys/topics
-  emulator   tools/pc_sensor_emulator.py input parsing and generation
-  simulator  tools/esp32_mqtt_dashboard_simulator.py payload for every state
-  web        webdashboard/server.js normalize() on every simulated payload
+  emulator   tools/simulators/pc_sensor_emulator.py input parsing and generation
+  simulator  tools/simulators/esp32_mqtt_dashboard_simulator.py payload for every state
+  web        apps/web-dashboard/server.js normalize() on every simulated payload
   partitions partitions.csv / sdkconfig.defaults give SPIFFS "storage" to the app
-  model      smart_farm_yolo_esp32s3/farm_cls.onnx accuracy on dataset/val
+  model      ml/models/farm_cls.onnx accuracy on ml/dataset/val
   android    Gradle unit tests (needs Java)                       [auto-skip]
   firmware   idf.py build (exported ESP-IDF or Windows installer)  [auto-skip]
   e2e        simulator -> public broker -> web server -> /api/status
@@ -26,7 +26,7 @@ Usage:
   python tools/test_all.py --only web,model     # selected stages
 
 Python deps: pip install paho-mqtt pyserial onnxruntime numpy pillow
-Node deps:   cd webdashboard && npm install
+Node deps:   cd apps/web-dashboard && npm install
 """
 
 from __future__ import annotations
@@ -49,9 +49,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
-WEB = ROOT / "webdashboard"
-ANDROID = ROOT / "androiddsmartdev"
-MODEL_DIR = ROOT / "smart_farm_yolo_esp32s3"
+SIMS = TOOLS / "simulators"
+FIRMWARE = ROOT / "firmware"
+WEB = ROOT / "apps" / "web-dashboard"
+ANDROID = ROOT / "apps" / "android"
+MODEL_DIR = ROOT / "ml"
 
 BROKER = os.getenv("MQTT_HOST", "broker.emqx.io")
 BROKER_PORT = int(os.getenv("MQTT_PORT", "1883"))
@@ -112,12 +114,12 @@ def mqtt_client(name: str):
 
 def stage_contract(_args) -> str:
     """Key names must match across firmware parser, firmware telemetry and emulator."""
-    sensor_c = (ROOT / "main" / "sensor_acq.c").read_text(encoding="utf-8")
-    net_c = (ROOT / "main" / "net_mqtt.c").read_text(encoding="utf-8")
+    sensor_c = (FIRMWARE / "main" / "sensor_acq.c").read_text(encoding="utf-8")
+    net_c = (FIRMWARE / "main" / "net_mqtt.c").read_text(encoding="utf-8")
     parsed = set(re.findall(r'update_\w+\(root,\s*"(\w+)"', sensor_c)) | {"state"}
     published = set(re.findall(r'add_(?:number|bool|float1)\(root,\s*"(\w+)"', net_c)) | {"state"}
 
-    emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
+    emu = load_module("pc_sensor_emulator", SIMS / "pc_sensor_emulator.py")
     emitted = set(emu.DEFAULT_METRICS)
 
     check(emitted == parsed,
@@ -129,7 +131,7 @@ def stage_contract(_args) -> str:
     for f in ("normal", "rain", "flood", "fire"):
         check(f'"{f}"' in sensor_c, f"firmware does not accept state '{f}'")
     check(STATUS_TOPIC in net_c and CMD_TOPIC in net_c, "firmware MQTT topics changed")
-    ai_cpp = (ROOT / "main" / "ai_farm_cls.cpp").read_text(encoding="utf-8")
+    ai_cpp = (FIRMWARE / "main" / "ai_farm_cls.cpp").read_text(encoding="utf-8")
     names = re.search(r"farm_cat_names\[\]\s*=\s*\{([^}]*)\}", ai_cpp).group(1)
     check(re.findall(r'"(\w+)"', names) == ["fire", "flood", "normal", "rain"],
           "firmware class order differs from training order fire/flood/normal/rain")
@@ -138,14 +140,14 @@ def stage_contract(_args) -> str:
         check(f'"{key}"' in net_c, f"telemetry lacks {key}")
     for path in (WEB / ".env.example",
                  ANDROID / "app/src/main/java/com/example/smartdev/data/MqttConfig.kt",
-                 TOOLS / "esp32_mqtt_dashboard_simulator.py"):
+                 SIMS / "esp32_mqtt_dashboard_simulator.py"):
         check(STATUS_TOPIC in path.read_text(encoding="utf-8"),
               f"{path.relative_to(ROOT)} does not use topic {STATUS_TOPIC}")
     return f"{len(published)} telemetry keys, topics and AI wiring consistent"
 
 
 def stage_emulator(_args) -> str:
-    emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
+    emu = load_module("pc_sensor_emulator", SIMS / "pc_sensor_emulator.py")
     base = emu.DEFAULT_METRICS.copy()
 
     m = emu.parse_metrics('{"temp": 30.5, "state": "fire", "fire": true}', base)
@@ -174,7 +176,7 @@ def stage_emulator(_args) -> str:
 
 def stage_simulator(_args) -> str:
     try:
-        sim = load_module("dash_sim", TOOLS / "esp32_mqtt_dashboard_simulator.py")
+        sim = load_module("dash_sim", SIMS / "esp32_mqtt_dashboard_simulator.py")
     except ImportError as e:
         raise Skip(f"{e} (pip install paho-mqtt)")
     for s in STATES:
@@ -190,7 +192,7 @@ def run_node_normalize(payloads: list[dict]) -> list[dict]:
     if not node:
         raise Skip("node not found")
     if not (WEB / "node_modules").is_dir():
-        raise Skip("run 'npm install' in webdashboard/ first")
+        raise Skip("run 'npm install' in apps/web-dashboard/ first")
     script = (
         "const {normalize}=require('./server.js');"
         "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{"
@@ -204,11 +206,11 @@ def run_node_normalize(payloads: list[dict]) -> list[dict]:
 
 def stage_web(_args) -> str:
     try:
-        sim = load_module("dash_sim", TOOLS / "esp32_mqtt_dashboard_simulator.py")
+        sim = load_module("dash_sim", SIMS / "esp32_mqtt_dashboard_simulator.py")
         payloads = [sim.state_payload(s, 5) for s in STATES]
     except ImportError:
         payloads = [{"state": s, s: s != "normal"} for s in STATES]
-    emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
+    emu = load_module("pc_sensor_emulator", SIMS / "pc_sensor_emulator.py")
     firmware_like = {**emu.DEFAULT_METRICS, "pump": True}
     derived = [{"smoke_ppm": 150}, {"water_level": 85}, {"rain_mm": 0.5}, {"temp": 20}]
 
@@ -224,13 +226,13 @@ def stage_web(_args) -> str:
 
 
 def stage_partitions(_args) -> str:
-    defaults = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
+    defaults = (FIRMWARE / "sdkconfig.defaults").read_text(encoding="utf-8")
     check("CONFIG_PARTITION_TABLE_CUSTOM=y" in defaults,
           "sdkconfig.defaults does not enable partitions.csv")
     check("CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y" in defaults, "flash size not 16MB")
     rows = [
         [c.strip() for c in line.split(",")]
-        for line in (ROOT / "partitions.csv").read_text().splitlines()
+        for line in (FIRMWARE / "partitions.csv").read_text().splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
     end = 0
@@ -243,11 +245,11 @@ def stage_partitions(_args) -> str:
     check(end <= 16 * 1024 * 1024, f"partitions end at {end:#x}, beyond 16MB")
     check("storage" in names and names["storage"][2] == "spiffs",
           "no 'storage' spiffs partition")
-    fs_c = (ROOT / "main" / "flash_storage.c").read_text(encoding="utf-8")
+    fs_c = (FIRMWARE / "main" / "flash_storage.c").read_text(encoding="utf-8")
     check('"storage"' in fs_c, "flash_storage.c partition label mismatch")
     app_size = int(names["factory"][4], 0)
     msg = f"app {app_size // 1024} KB, storage {int(names['storage'][4], 0) // 1024} KB"
-    bin_path = ROOT / "build" / "smartdevice_project.bin"
+    bin_path = FIRMWARE / "build" / "smartdevice_project.bin"
     if bin_path.exists():
         used = bin_path.stat().st_size
         check(used <= app_size, f"firmware {used} B does not fit the {app_size} B app partition")
@@ -263,7 +265,7 @@ def stage_model(_args) -> str:
     except ImportError as e:
         raise Skip(f"{e.name} missing (pip install onnxruntime numpy pillow)")
     classes = ["fire", "flood", "normal", "rain"]
-    sess = ort.InferenceSession(str(MODEL_DIR / "farm_cls.onnx"))
+    sess = ort.InferenceSession(str(MODEL_DIR / "models" / "farm_cls.onnx"))
     name = sess.get_inputs()[0].name
 
     def predict(path: Path) -> str:
@@ -277,7 +279,7 @@ def stage_model(_args) -> str:
     acc = correct / len(val)
     check(acc >= 0.9, f"val accuracy {acc:.0%} < 90%")
 
-    fw_imgs = MODEL_DIR / "esp32_farm_cls" / "main" / "test_images"
+    fw_imgs = MODEL_DIR / "esp32-demo" / "main" / "test_images"
     for c in classes:
         got = predict(fw_imgs / f"{c}.jpg")
         check(got == c, f"firmware test image {c}.jpg predicted as {got}")
@@ -311,11 +313,11 @@ def idf_command(*idf_args: str) -> tuple[list[str], dict]:
 
 
 def stage_firmware(_args) -> str:
-    if not (ROOT / "sdkconfig").exists():
+    if not (FIRMWARE / "sdkconfig").exists():
         cmd, env = idf_command("set-target", "esp32s3")
-        subprocess.run(cmd, cwd=ROOT, env=env, check=True, capture_output=True, timeout=900)
+        subprocess.run(cmd, cwd=FIRMWARE, env=env, check=True, capture_output=True, timeout=900)
     cmd, env = idf_command("build")
-    out = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True,
+    out = subprocess.run(cmd, cwd=FIRMWARE, env=env, capture_output=True, text=True,
                          encoding="utf-8", errors="replace", timeout=1800)
     check(out.returncode == 0, "idf.py build failed:\n" + out.stdout[-4000:] + out.stderr[-2000:])
     m = re.search(r"smartdevice_project\.bin binary size (0x[0-9a-f]+) bytes.*?\((\d+)%\)", out.stdout, re.S)
@@ -329,8 +331,8 @@ def stage_e2e(args) -> str:
         raise Skip(f"{BROKER}:{BROKER_PORT} unreachable")
     node = shutil.which("node")
     if not node or not (WEB / "node_modules").is_dir():
-        raise Skip("node / webdashboard node_modules missing")
-    sim = load_module("dash_sim", TOOLS / "esp32_mqtt_dashboard_simulator.py")
+        raise Skip("node / apps/web-dashboard node_modules missing")
+    sim = load_module("dash_sim", SIMS / "esp32_mqtt_dashboard_simulator.py")
 
     topic = f"agrisense-test-{uuid.uuid4().hex[:10]}/device/status"  # never hits real dashboards
     with socket.socket() as s:
@@ -396,7 +398,7 @@ def stage_hil(args) -> str:
         import serial
     except ImportError:
         raise Skip("pyserial not installed (pip install pyserial)")
-    emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
+    emu = load_module("pc_sensor_emulator", SIMS / "pc_sensor_emulator.py")
 
     messages: list[tuple[str, dict]] = []  # (topic, payload) from the broker
     lock = threading.Condition()

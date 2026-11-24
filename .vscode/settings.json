@@ -2,5 +2,6 @@
     "idf.currentSetup": "/home/ahmed/.espressif/v5.3.2/esp-idf",
     "idf.port": "/dev/ttyACM0",
     "idf.flashType": "UART",
-    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json"
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/firmware/build/compile_commands.json",
+    "cmake.sourceDirectory": "C:/Users/Ahmed/Desktop/smartdevice_project/AgriSense-AI/firmware"
 }

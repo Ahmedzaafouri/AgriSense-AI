@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """AgriSense-AI test console: one web page to drive and watch everything.
 
-    python tools/test_console/server.py            # then open http://localhost:8080
-    python tools/test_console/server.py --port COM6 --http 8080
+    python tools/test-console/server.py            # then open http://localhost:8080
+    python tools/test-console/server.py --port COM6 --http 8080
 
 It bridges the browser to:
   * the ESP32 serial port (live log, raw lines, reset, PC sensor emulator)
@@ -37,8 +37,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = Path(__file__).resolve().parent / "static"
-DEMO_IMAGES = ROOT / "smart_farm_yolo_esp32s3" / "esp32_farm_cls" / "main" / "test_images"
-MODEL = ROOT / "smart_farm_yolo_esp32s3" / "farm_cls.onnx"
+DEMO_IMAGES = ROOT / "ml" / "esp32-demo" / "main" / "test_images"
+MODEL = ROOT / "ml" / "models" / "farm_cls.onnx"
 
 PREFIX = "elbahi-sd7x9/"
 CMD_TOPIC = PREFIX + "device/cmd"
@@ -54,7 +54,7 @@ def load_module(name: str, path: Path):
     return mod
 
 
-emulator = load_module("pc_sensor_emulator", ROOT / "tools" / "pc_sensor_emulator.py")
+emulator = load_module("pc_sensor_emulator", ROOT / "tools" / "simulators" / "pc_sensor_emulator.py")
 
 
 # --------------------------------------------------------------------------- event hub
@@ -233,7 +233,7 @@ mqtt_bridge: MqttBridge  # created in main()
 # --------------------------------------------------------------------------- emulator
 
 class Emulator:
-    """tools/pc_sensor_emulator.py logic, driven from the page."""
+    """tools/simulators/pc_sensor_emulator.py logic, driven from the page."""
 
     def __init__(self):
         self.metrics = emulator.DEFAULT_METRICS.copy()

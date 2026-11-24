@@ -16,7 +16,7 @@ CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
-# Edge-AI (ESP-DL farm classifier, Member 4) - same tuning as esp32_farm_cls
+# Edge-AI (ESP-DL farm classifier, Member 4) - same tuning as ml/esp32-demo
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y

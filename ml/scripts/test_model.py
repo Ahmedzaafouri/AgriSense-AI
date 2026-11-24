@@ -14,7 +14,7 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
-MODEL = Path(__file__).with_name("farm_cls.onnx")
+MODEL = Path(__file__).resolve().parents[1] / "models" / "farm_cls.onnx"
 CLASSES = ["fire", "flood", "normal", "rain"]   # same order as training
 IMGSZ = 96
 

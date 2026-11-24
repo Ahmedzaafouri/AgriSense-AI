@@ -2,9 +2,14 @@
 1) Train YOLOv8n-cls on dataset/
 2) Export to ONNX
 3) Quantize to int8 .espdl for ESP32-S3 (ESP-PPQ)
-Run:  python train_and_convert.py        (Python 3.10-3.12)
+Run:  python ml/scripts/train_and_convert.py        (Python 3.10-3.12)
 Needs: pip install ultralytics esp-ppq onnx onnxruntime onnxslim
 """
+import os
+from pathlib import Path
+
+os.chdir(Path(__file__).resolve().parents[1])  # run from ml/ wherever it is called
+
 import glob, shutil
 import numpy as np
 import torch
@@ -22,7 +27,7 @@ best = YOLO(str(model.trainer.best))     # path to best.pt
 
 # ---------- 2. EXPORT ONNX ----------
 onnx_path = best.export(format="onnx", imgsz=IMGSZ, opset=13, simplify=True, dynamic=False)
-shutil.copy(onnx_path, "farm_cls.onnx")
+shutil.copy(onnx_path, "models/farm_cls.onnx")
 
 # ---------- 3. QUANTIZE -> .espdl ----------
 from esp_ppq.api import espdl_quantize_onnx
@@ -36,8 +41,8 @@ calib = [load(p) for p in sorted(glob.glob("dataset/train/*/*.jpg"))]
 calib_loader = torch.utils.data.DataLoader(calib, batch_size=8, shuffle=False)
 
 espdl_quantize_onnx(
-    onnx_import_file="farm_cls.onnx",
-    espdl_export_file="farm_cls.espdl",
+    onnx_import_file="models/farm_cls.onnx",
+    espdl_export_file="models/farm_cls.espdl",
     calib_dataloader=calib_loader,
     calib_steps=len(calib_loader),
     input_shape=[1, 3, IMGSZ, IMGSZ],
@@ -49,4 +54,4 @@ espdl_quantize_onnx(
     export_test_values=True,     # lets model->test() verify the model on the chip
     verbose=1,
 )
-print("Model ready: farm_cls.espdl")
+print("Model ready: models/farm_cls.espdl")

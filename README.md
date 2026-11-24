@@ -1,196 +1,272 @@
-# AgriSense-AI — Edge-AI Smart Greenhouse & Cold-Chain Controller
+# AgriSense-AI
 
-[![Target](https://img.shields.io/badge/Hardware-ESP32--S3--DevKitC--1--N16R8-blue.svg)](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/hw-reference/esp32s3/user-guide-devkitc-1.html)
-[![Framework](https://img.shields.io/badge/Framework-ESP--IDF%20v5.3%2B-green.svg)](https://github.com/espressif/esp-idf)
-[![Edge AI](https://img.shields.io/badge/AI%20Model-YOLO11n%20INT8%20(ESP--DL)-orange.svg)](https://github.com/espressif/esp-dl)
-[![Voice](https://img.shields.io/badge/Smart%20Home-Amazon%20Alexa%20(MQTT)-00CAFF.svg)](https://developer.amazon.com/en-US/alexa)
+**Edge-AI smart-farm controller on the ESP32-S3** — sensor acquisition, on-device
+image classification, flash logging and MQTT telemetry, with a web dashboard,
+an Android app and a full hardware-in-the-loop test bench.
 
-**AgriSense-AI** is an autonomous, low-power IoT Smart Device built with **ESP-IDF** onthe **ESP32-S3-DevKitC-1-N16R8** (16 MB Quad SPI Flash + 8 MB Octal PSRAM).
-Designed for precision greenhouse and cold-storage automation, it combines real-time analog/serial sensor acquisition, persistent Flash logging,
-remote MQTT/HTTP telemetry and reconfiguration, Amazon Alexa voice control, dynamic power management, and on-device **YOLO11n** computer-vision command execution.
+[![Hardware](https://img.shields.io/badge/Hardware-ESP32--S3--DevKitC--1%20N16R8-blue.svg)](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/hw-reference/esp32s3/user-guide-devkitc-1.html)
+[![Framework](https://img.shields.io/badge/ESP--IDF-v5.4-green.svg)](https://github.com/espressif/esp-idf)
+[![Edge AI](https://img.shields.io/badge/Edge%20AI-YOLOv8n--cls%20INT8%20(ESP--DL)-orange.svg)](https://github.com/espressif/esp-dl)
+[![Protocol](https://img.shields.io/badge/Protocol-MQTT%203.1.1-purple.svg)](docs/mqtt-protocol.md)
 
 ---
 
-## 1. System Architecture
+## Contents
+
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [Hardware](#hardware)
+- [Getting started](#getting-started)
+- [MQTT interface](#mqtt-interface)
+- [Edge AI](#edge-ai)
+- [Storage](#storage)
+- [Testing](#testing)
+- [Documentation](#documentation)
+- [Roadmap](#roadmap)
+
+## Overview
+
+AgriSense-AI watches a greenhouse or field and reacts on its own. It decides
+whether the scene shows **fire, flood, rain or normal conditions**, runs the
+pump accordingly, keeps a history in flash, and reports everything over MQTT
+to the web dashboard and the Android app.
+
+| Capability | Details |
+|---|---|
+| Sensor acquisition | Soil moisture on ADC1 (potentiometer), full sensor set streamed as JSON over UART (PC emulator) |
+| On-device AI | 4-class farm-state classifier, int8 ESP-DL, **~45 ms per image**, from flash or uploaded photos |
+| Control | Pump relay + RGB status LED, with priority *MQTT override > AI order > thresholds* |
+| Storage | NVS for configuration, 10 MB SPIFFS for `history.csv` and images, power-cut tolerant |
+| Connectivity | Wi-Fi STA, MQTT 3.1.1 telemetry, commands, replies and image upload |
+| Power | Dynamic frequency scaling 80–240 MHz, deep sleep on critical battery |
+| Clients | Node.js web dashboard, Android app (Jetpack Compose) |
+| Verification | `test_all.py` (10 stages incl. hardware-in-the-loop) and a web test console |
+
+## Architecture
 
 ```text
-+-----------------------------------------------------------------------------+
-|                        ESP32-S3-DevKitC-1-N16R8                             |
-|       Dual-Core Xtensa LX7 @ 240 MHz | 16 MB Flash | 8 MB Octal PSRAM       |
-|                                                                             |
-|  [Sensors]                                              [Actuators]         |
-|   ├── 10k Potentiometer (GPIO 4 / ADC1_CH3) ──┐          ├── WS2812 RGB LED |
-|   └── PC Serial JSON Stream (UART0 / USB) ────┤          │   (GPIO 38/48)   |
-|                                               v          └── Pump/Fan Relay |
-|                                      [Sensor & Control]      (GPIO 2)       |
-|                                               |                             |
-|              +--------------------------------+----------------+            |
-|              v                                v                v            |
-|      [Flash Storage]                  [Comms & Alexa]   [Edge-AI Engine]    |
-|       ├── NVS (Wi-Fi, MQTT,            ├── Wi-Fi STA     ├── SPIFFS JPEG    |
-|       │   Thresholds, Sleep)           ├── MQTT Client   ├── PSRAM RGB888   |
-|       └── SPIFFS (/storage)            ├── HTTP REST     └── ESP-DL YOLO11n |
-|           ├── history.csv              └── Alexa Bridge      (INT8 SIMD)    |
-|           └── images/*.jpg                                                  |
-|                                                                             |
-|  [Power Management]: DFS (240MHz <-> 80MHz) + Auto Light-Sleep + Deep-Sleep |
-+-----------------------------------------------------------------------------+
+            ┌────────────────────────── ESP32-S3 (N16R8) ──────────────────────────┐
+ Potentiometer ─► ADC1 ─┐                                                            │
+ PC emulator  ─► UART0 ─┼─► sensor_acq ─► g_state ─► control loop ─► pump / RGB LED  │
+                        │                    ▲                                       │
+                        │        ai_farm_cls (ESP-DL, own task) ◄── JPEG ◄── SPIFFS  │
+                        │                    │                    or embedded demo    │
+                        │   flash_storage: NVS config · SPIFFS history.csv + images   │
+                        └──────────────── net_mqtt (Wi-Fi + MQTT) ────────────────────┘
+                                                 │  ▲
+                              status / ai / reply │  │ cmd / upload
+                                                 ▼  │
+                                     broker.emqx.io:1883  (elbahi-sd7x9/#)
+                                       │            │              │
+                              Web dashboard    Android app    Test console
+                              (apps/web-…)     (apps/android) (tools/test-console)
 ```
 
-## MQTT telemetry and serial simulation
+The ML pipeline (`ml/`) trains the classifier on a PC, exports ONNX, and
+quantizes to the `.espdl` file that the firmware embeds at build time.
 
-The ESP32 connects to `broker.emqx.io:1883` using MQTT 3.1.1 and a 60-second
-keepalive. Set Wi-Fi credentials under **AgriSense Wi-Fi** in `menuconfig`;
-runtime values in `g_cfg` take precedence. Credentials are kept in the local
-ignored `sdkconfig`, not in tracked source.
+## Repository layout
 
-Telemetry is published to `elbahi-sd7x9/device/status` as JSON with the
-temperature, humidity, soil, battery, light, pressure, CO2, wind, uptime, alert,
-and state fields. The ESP32 subscribes to `elbahi-sd7x9/device/cmd` for
-`LED_ON`, `LED_OFF`, `PUMP_ON`, and `PUMP_OFF`.
-
-Run the serial simulator with:
-
-```sh
-python -m pip install pyserial
-python tools/pc_sensor_emulator.py --port /dev/ttyACM0
+```text
+AgriSense-AI/
+├── firmware/                ESP-IDF application (the device)
+│   ├── main/
+│   │   ├── main.c           boot, power management, control loop, actuators
+│   │   ├── sensor_acq.c     ADC + UART JSON sensor input
+│   │   ├── net_mqtt.c       Wi-Fi, MQTT telemetry and command handling
+│   │   ├── flash_storage.c  NVS config, SPIFFS history, image store
+│   │   ├── ai_farm_cls.cpp  ESP-DL classifier task and AI actions
+│   │   └── app_shared.h     shared state, topics and module API
+│   ├── partitions.csv       6 MB app + 10 MB SPIFFS
+│   └── sdkconfig.defaults
+├── ml/                      dataset, models, training scripts, standalone demo
+├── apps/
+│   ├── web-dashboard/       Node.js + Express dashboard (SSE)
+│   └── android/             Android app (Kotlin, Compose, Paho MQTT)
+├── tools/
+│   ├── simulators/          PC sensor emulator, dashboard state simulator
+│   ├── test-console/        web test bench for the whole system
+│   └── test_all.py          one-command test runner
+└── docs/                    protocol and component guides
 ```
 
-By default, it sends a reading every second with a random temperature between
-18 and 35 °C; other sensor metrics keep their default values and uptime updates
-automatically. Use `--interval`, `--min-temp`, and `--max-temp` to adjust the
-generated readings. Press Ctrl+C to stop it.
+## Hardware
 
-To enter readings manually instead, run with `--manual`:
+**Board:** ESP32-S3-DevKitC-1 **N16R8** (16 MB flash, 8 MB octal PSRAM).
 
-```sh
-python tools/pc_sensor_emulator.py --port /dev/ttyACM0 --manual
-```
+| Signal | Pin | Notes |
+|---|---|---|
+| Soil moisture (potentiometer) | GPIO 4 / ADC1_CH3 | used until the serial emulator takes over |
+| Pump / fan relay | GPIO 5 | active high |
+| RGB status LED (WS2812) | GPIO 48 | `RGB_GPIO` in `main.c` (38 on some board revisions) |
+| Sensor JSON input / console | UART0 (USB-UART port) | 115200 baud |
 
-Then enter a full or partial metrics JSON object, for example:
+Use the board's **UART** USB port (CH343 / CP210x) for flashing, logs and the emulator.
 
-```json
-{"temp":24.5,"hum":55,"soil_temp":21.8,"soil_hum":42,"battery":87,"light":620,"pressure":1013.2,"co2":480,"wind_speed":3.2,"uptime":120,"rain":false,"flood":false,"fire":false,"state":"normal"}
-```
+## Getting started
 
-Manual mode accepts full or partial JSON objects, fills omitted fields with
-their previous values, and calculates uptime. The `<temp> <hum>` input format
-is also supported in manual mode.
+### Prerequisites
 
-Web dashboard: see [RUN_DASHBOARD_FROM_GITHUB.md](RUN_DASHBOARD_FROM_GITHUB.md) · MQTT protocol: [communication.md](communication.md)
-
-## Edge-AI model (farm-state classifier)
-
-The firmware embeds the trained `fire / flood / normal / rain` classifier
-([smart_farm_yolo_esp32s3/farm_cls.espdl](smart_farm_yolo_esp32s3/README.md),
-YOLOv8n-cls, int8 ESP-DL, 96x96 input) and runs it on-device in
-[main/ai_farm_cls.cpp](main/ai_farm_cls.cpp). Retrain with
-`smart_farm_yolo_esp32s3/train_and_convert.py` and rebuild: the new model is
-picked up automatically.
-
-Request a classification with either:
-
-| Channel | Message |
+| Tool | Used for |
 |---|---|
-| MQTT `elbahi-sd7x9/device/cmd` | `AI:fire.jpg` |
-| Serial (emulator line) | `{"ai":"fire.jpg"}` |
+| [ESP-IDF v5.4](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32s3/get-started/) | firmware |
+| Python 3.10+ (`pip install paho-mqtt pyserial onnxruntime numpy pillow`) | simulators, tests, console |
+| Node.js 18+ | web dashboard |
+| Android Studio (SDK 36) | Android app (optional) |
 
-The image is read from `/storage/images/<name>` on SPIFFS, otherwise from the
-demo images built into the firmware (`fire.jpg`, `flood.jpg`, `normal.jpg`,
-`rain.jpg`). The result goes to `elbahi-sd7x9/ai/result`:
+### 1. Firmware
 
-```json
-{"image":"fire.jpg","source":"embedded","class":"fire","score":0.998,"ms":45,"executed_order":"START_IRRIGATION"}
+```sh
+cd firmware
+idf.py set-target esp32s3      # first time only
+idf.py menuconfig              # AgriSense Wi-Fi → SSID / password
+idf.py build
+idf.py -p COM6 flash monitor   # your UART port (/dev/ttyUSB0 on Linux)
 ```
 
-| Class | Order | Pump | RGB LED |
+Managed components (`led_strip`, `esp-dl`) are downloaded on the first build.
+Wi-Fi credentials live in the local, git-ignored `sdkconfig`.
+
+### 2. Web dashboard
+
+```sh
+cd apps/web-dashboard
+npm install
+cp .env.example .env
+npm start                       # http://localhost:3000
+```
+
+### 3. Android app
+
+Open `apps/android` in Android Studio and run it. See
+[apps/android/README.md](apps/android/README.md).
+
+### 4. Without hardware
+
+```sh
+python tools/simulators/esp32_mqtt_dashboard_simulator.py   # fake ESP32: normal → rain → flood → fire
+```
+
+### 5. Drive a real board from the PC
+
+```sh
+python tools/simulators/pc_sensor_emulator.py --port COM6            # random readings every second
+python tools/simulators/pc_sensor_emulator.py --port COM6 --manual   # type JSON readings
+python tools/test-console/server.py --port COM6                     # full web test bench → http://localhost:8080
+```
+
+## MQTT interface
+
+Broker `broker.emqx.io:1883` (public, no auth), MQTT 3.1.1, prefix `elbahi-sd7x9/`.
+Full specification: [docs/mqtt-protocol.md](docs/mqtt-protocol.md).
+
+| Topic | Direction | Payload |
+|---|---|---|
+| `device/status` | ESP32 → | telemetry JSON, every sample period (5 s) |
+| `device/cmd` | → ESP32 | text command (below) |
+| `device/reply` | ESP32 → | JSON reply to storage / config commands |
+| `device/upload/<name>.jpg` | → ESP32 | raw JPEG ≤ 80 KB, stored in `/storage/images/` |
+| `ai/result` | ESP32 → | classification result |
+| `history/data` | ESP32 → | one `history.csv` row per message |
+
+**Telemetry**
+
+```json
+{"temp":24.5,"hum":55,"soil_temp":21.8,"soil_hum":42,"battery":87,"light":620,
+ "pressure":1013.2,"co2":480,"wind_speed":3.2,"uptime":120,"rain":false,"flood":false,
+ "fire":false,"pump":false,"ai_class":"normal","ai_score":0.998,"ai_cmd":"NONE","state":"normal"}
+```
+
+**Commands** (`device/cmd`)
+
+| Command | Effect |
+|---|---|
+| `PUMP_ON` · `PUMP_OFF` · `LED_ON` · `LED_OFF` | manual override |
+| `AUTO` | return pump and LED to automatic control |
+| `AI:<name>.jpg` | classify an image (SPIFFS first, then embedded demos) |
+| `TELEMETRY` | publish telemetry now |
+| `STORAGE_INFO` | SPIFFS usage, history rows, image count |
+| `HISTORY:<n>` | last *n* (≤ 50) history rows |
+| `IMAGES` · `DELETE_IMG:<name>.jpg` | list / delete stored images |
+| `CFG?` · `CFG:{"soil_min":35,"temp_max":32,"period":5}` | read / validate + save config to NVS |
+
+The sensor emulator line `{"ai":"fire.jpg"}` on UART0 also triggers a classification.
+
+## Edge AI
+
+The classifier ([ml/](ml/README.md)) is embedded in the firmware and runs in
+its own FreeRTOS task, locking the CPU at 240 MHz during inference.
+
+| Class | Order | Pump | LED |
 |---|---|---|---|
 | fire | `START_IRRIGATION` | on | red |
 | flood | `EMERGENCY_STOP` | off | magenta |
 | rain | `STOP_IRRIGATION` | off | cyan |
-| normal | `NONE` | sensor rules | sensor rules |
+| normal | `NONE` | threshold rules | threshold rules |
 
-Pump priority: MQTT `PUMP_ON`/`PUMP_OFF` > AI order > soil/temperature
-thresholds. Telemetry also carries `ai_class`, `ai_score` and `ai_cmd`, and
-the device `state` / alert flags follow the latest AI result (until the next
-serial reading changes them).
+Result on `ai/result`:
 
-Because the model is embedded, the app partition is 6 MB (`partitions.csv`);
-the rest of the 16 MB flash is the SPIFFS `storage` partition.
-
-To train a custom YOLO11n detector on your own photos, see
-[TRAIN_CUSTOM_YOLO11N.md](smart_farm_yolo_esp32s3/TRAIN_CUSTOM_YOLO11N.md).
-
-### Build and flash
-
-```sh
-idf.py set-target esp32s3     # first time only
-idf.py build
-idf.py -p COM6 flash monitor  # use the UART (CH343/CP210x) USB port
+```json
+{"image":"fire.jpg","source":"embedded","class":"fire","score":1.000,"ms":46,"executed_order":"START_IRRIGATION"}
 ```
 
-## Test console (web interface)
+Retrain with `python ml/scripts/train_and_convert.py`, then rebuild the firmware.
 
-One page to drive and watch the whole system: serial log, the PC sensor
-emulator, live MQTT telemetry, on-device AI (demo images or your own photo,
-compared with the PC model), SPIFFS/NVS storage and the test suite.
+## Storage
+
+| Area | Contents |
+|---|---|
+| NVS (`agrisense`) | Wi-Fi, MQTT URI, `soil_min`, `temp_max`, sample `period` |
+| SPIFFS `/storage/history.csv` | `uptime_s,soil_pct,temp_c,hum_pct,pump_on` per sample; torn rows repaired at boot; logging stops at 70 % full |
+| SPIFFS `/storage/images/` | uploaded JPEGs for the classifier |
+
+| Partition | Offset | Size |
+|---|---|---|
+| nvs | 0x9000 | 24 KB |
+| phy_init | 0xF000 | 4 KB |
+| factory | 0x10000 | 6 MB (firmware ≈ 4.0 MB with the model) |
+| storage (SPIFFS) | 0x610000 | ≈ 10 MB |
+
+## Testing
 
 ```sh
-pip install paho-mqtt pyserial onnxruntime numpy pillow
-python tools/test_console/server.py --port COM6    # then open http://localhost:8080
+cd apps/web-dashboard && npm install && cd ../..
+python tools/test_all.py                 # every stage that can run here
+python tools/test_all.py --port COM6     # + hardware-in-the-loop on a flashed board
+python tools/test_all.py --only web,model --offline
 ```
 
-| Panel | What you can do |
+| Stage | Checks |
 |---|---|
-| Device | pick/connect the serial port, reset the board, pump/LED commands, `AUTO` |
-| Live telemetry | every field of `device/status`, state badge, pump, AI result, temp/humidity chart |
-| Sensor emulator | `pc_sensor_emulator` from the page: edit any metric, Normal/Rain/Flood/Fire presets, random temperature stream |
-| AI vision | classify the 4 demo images (MQTT or serial) or upload a photo to `/storage/images` and classify it on the ESP32, side by side with the PC ONNX model |
-| Storage | SPIFFS usage, last N rows of `history.csv`, list/delete images, read/save the NVS config (survives a reset) |
-| MQTT / Serial | raw logs of `elbahi-sd7x9/#` and the serial port, send any command or line |
-| Test suite | run any `test_all.py` stage; `hil` borrows the serial port and gives it back |
+| `contract` | JSON keys, topics, AI class order and wiring agree across firmware, simulators, web and Android |
+| `emulator` · `simulator` | simulators produce valid payloads for every state |
+| `web` | web dashboard normalizer on every payload |
+| `partitions` | partition table is consistent and the firmware fits |
+| `model` | ONNX accuracy on `ml/dataset/val` and on the firmware's demo images |
+| `android` | Gradle unit tests (needs Java) |
+| `firmware` | `idf.py build` (finds an exported ESP-IDF or the Windows installer) |
+| `e2e` | simulator → broker → web server, on a private random topic |
+| `hil` | real board: boot, serial states, AI on 4 images, uploads, storage, NVS config, pump commands |
 
-The server only listens on `127.0.0.1`.
+The **test console** (`python tools/test-console/server.py --port COM6`) puts all
+of this in one page: live telemetry, the sensor emulator with presets, AI on demo
+or uploaded photos compared with the PC model, storage and config, raw MQTT and
+serial logs, and a button for every test stage.
 
-### Device commands (`elbahi-sd7x9/device/cmd`)
+## Documentation
 
-| Command | Reply |
+| Document | Topic |
 |---|---|
-| `LED_ON`, `LED_OFF`, `PUMP_ON`, `PUMP_OFF` | override the automatic rules |
-| `AUTO` | give pump and LED back to the automatic rules |
-| `AI:<name>.jpg` | result on `elbahi-sd7x9/ai/result` |
-| `TELEMETRY` | publish `device/status` now |
-| `STORAGE_INFO` | `{"cmd":"storage_info","total":…,"used":…,"history_rows":…,"images":…}` on `device/reply` |
-| `HISTORY:<n>` | last n (≤ 50) `history.csv` rows, one per message on `elbahi-sd7x9/history/data` |
-| `IMAGES`, `DELETE_IMG:<name>.jpg` | image list / delete result on `device/reply` |
-| `CFG?`, `CFG:{"soil_min":35,"temp_max":32,"period":5}` | config read / validated, saved to NVS, echoed on `device/reply` |
+| [docs/mqtt-protocol.md](docs/mqtt-protocol.md) | topics, payloads, broker settings |
+| [docs/web-dashboard.md](docs/web-dashboard.md) | running and troubleshooting the dashboard |
+| [docs/train-custom-yolo11n.md](docs/train-custom-yolo11n.md) | training a YOLO11n detector on real photos |
+| [ml/README.md](ml/README.md) | dataset, models and training pipeline |
+| [apps/android/README.md](apps/android/README.md) | Android app |
 
-Upload a JPEG (≤ 80 KB, name ≤ 20 chars) by publishing its bytes to
-`elbahi-sd7x9/device/upload/<name>.jpg`; the ESP32 stores it in
-`/storage/images/` and answers `{"cmd":"upload","ok":true,…}` on `device/reply`.
+## Roadmap
 
-## Testing everything
-
-`tools/test_all.py` runs every check in one go and prints PASS / FAIL / SKIP
-per stage (exit code 1 if anything fails):
-
-```sh
-pip install paho-mqtt pyserial onnxruntime numpy pillow
-(cd webdashboard && npm install)
-python tools/test_all.py                # all stages that can run on this PC
-python tools/test_all.py --offline      # no MQTT broker needed
-python tools/test_all.py --port COM5    # + hardware-in-the-loop on a flashed ESP32-S3
-python tools/test_all.py --only web,e2e # selected stages
-```
-
-| Stage | What it checks |
-|---|---|
-| `contract` | JSON keys, MQTT topics, AI class order and AI wiring match across firmware, emulator, web and Android |
-| `emulator` / `simulator` | the two Python simulators produce valid payloads for every state |
-| `web` | `webdashboard/server.js` `normalize()` on every simulated payload |
-| `partitions` | `partitions.csv` + `sdkconfig.defaults` are consistent and the built firmware fits |
-| `model` | `farm_cls.onnx` accuracy on `dataset/val` and the firmware test images |
-| `android` | Gradle unit tests (skipped without Java) |
-| `firmware` | `idf.py build` (uses an exported ESP-IDF, or finds the Windows installer's profile) |
-| `e2e` | simulator → `broker.emqx.io` → web server → `/api/status`, on a private random topic |
-| `hil` | on a flashed board: boot log (SPIFFS + model load), serial emulator → ESP32 → MQTT for all 4 states, on-device AI on the 4 demo images (serial and MQTT, bad input), storage (info, history, upload → AI from SPIFFS → delete, NVS config), `PUMP_ON`/`PUMP_OFF` |
+- Camera capture (OV2640) instead of stored images
+- Authenticated / TLS MQTT broker instead of the public test broker
+- HTTP REST configuration endpoint and Amazon Alexa bridge
+- Real sensors (DHT22 / BME280, soil probe) replacing the UART emulator

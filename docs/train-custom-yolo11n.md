@@ -59,7 +59,7 @@ espdl_quantize_onnx(
 For the full scripts, follow the ESP-DL guide [How to deploy YOLO11n](https://github.com/espressif/esp-dl/blob/master/docs/en/tutorials/how_to_deploy_yolo11n.rst) and its [quantization example](https://github.com/espressif/esp-dl/tree/master/examples/tutorial/how_to_quantize_model/quantize_yolo11n).
 
 ## 6. Deploy
-1. Put `yolo11n_custom.espdl` in the firmware (flash partition or embedded in `main/`).
+1. Put `yolo11n_custom.espdl` in the firmware (flash partition or embedded in `firmware/main/`).
 2. Load it with `dl::Model` instead of the COCO model.
 3. Map your class IDs to actions (e.g. `0 → EMERGENCY_STOP`, `1 → START_IRRIGATION`).
 4. Build and flash: `idf.py build flash monitor`.

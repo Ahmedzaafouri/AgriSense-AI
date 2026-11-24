@@ -2,7 +2,7 @@
  * ai_farm_cls.cpp  --  Member 4 (Edge-AI)
  *
  * Runs the trained farm-state classifier (YOLOv8n-cls, int8 ESP-DL model
- * smart_farm_yolo_esp32s3/farm_cls.espdl, classes fire/flood/normal/rain)
+ * ml/models/farm_cls.espdl, classes fire/flood/normal/rain)
  * on a JPEG and acts on the result.
  *
  * Image source: /storage/images/<name> on SPIFFS, otherwise one of the demo

@@ -6,7 +6,7 @@ needed and usernames/passwords are ignored, so never publish sensitive data.
 | Client | Endpoint |
 |---|---|
 | ESP32 | `broker.emqx.io:1883` (plain TCP — use `WiFiClient`, not `WiFiClientSecure`) |
-| Dashboard server | same as ESP32 (see `webdashboard/.env.example`) |
+| Dashboard server | same as ESP32 (see `apps/web-dashboard/.env.example`) |
 | Browser (WebSocket) | `wss://broker.emqx.io:8084/mqtt` |
 
 | Topic | Direction |

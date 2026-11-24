@@ -1,52 +1,62 @@
-# Smart Farm Classifier: YOLO on ESP32-S3 (N16R8)
+# ML — Farm-State Classifier
 
-Classes: **fire, flood, normal, rain** (top-view farmland camera)
+YOLOv8n-cls model that labels a top-view farmland image as **fire**, **flood**,
+**normal** or **rain**, quantized to int8 for the ESP32-S3 with ESP-DL. The
+main firmware embeds `models/farm_cls.espdl` directly (see
+[`firmware/main/ai_farm_cls.cpp`](../firmware/main/ai_farm_cls.cpp)).
 
-## Folder contents
-| Item | What it is |
+## Layout
+
+| Path | Contents |
 |---|---|
-| `dataset/` | 200 images: train (40/class) + val (10/class) |
-| `make_dataset.py` | script that generated the dataset |
-| `train_and_convert.py` | trains YOLOv8n-cls, then exports ONNX and int8 `.espdl` |
-| `farm_cls.onnx` | trained YOLO model (float) |
-| `farm_cls.espdl` | **the model for the ESP32-S3** (int8, 1.5 MB) |
-| `esp32_farm_cls/` | ESP-IDF project that runs the model |
-| `firmware/` | ready-to-flash binaries |
+| `dataset/` | 200 images: `train/` (40 per class) and `val/` (10 per class) |
+| `models/farm_cls.onnx` | Trained model, float (PC inference, tests) |
+| `models/farm_cls.espdl` | Int8 ESP-DL model, 1.5 MB, **used by the firmware** |
+| `scripts/make_dataset.py` | Generates the synthetic dataset |
+| `scripts/train_and_convert.py` | Train → export ONNX → quantize to `.espdl` |
+| `scripts/test_model.py` | Classify any image on the PC with the ONNX model |
+| `esp32-demo/` | Minimal standalone ESP-IDF project that only runs the classifier |
+| `esp32-demo/prebuilt/` | Ready-to-flash binaries of that demo |
 
-## A) Flash the ready firmware (fastest)
-```
-pip install esptool
-cd firmware
-python -m esptool --chip esp32s3 -b 460800 write_flash --flash_mode dio --flash_size 16MB 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 esp32_farm_cls.bin
-```
-Open the serial monitor at 115200 baud. Every 3 s you will see:
-```
-I farm: image: fire     -> prediction: fire    (99%)
-W farm: !!! ALERT: fire detected !!!
-```
-GPIO 2 turns ON (LED/buzzer) for fire or flood.
+## Retrain
 
-## B) Build it yourself (ESP-IDF v5.3+)
-```
-cd esp32_farm_cls
-idf.py set-target esp32s3
-idf.py build flash monitor
+```sh
+pip install ultralytics esp-ppq onnx onnxruntime onnxslim   # Python 3.10–3.12
+python ml/scripts/train_and_convert.py
 ```
 
-## C) Retrain (new images)
-Put images in `dataset/train/<class>/` and `dataset/val/<class>/`, then run:
+Scripts can be run from any directory; outputs go to `ml/models/`. Rebuild the
+firmware afterwards — it picks up the new `farm_cls.espdl` automatically. Keep
+the class order `fire, flood, normal, rain` (the firmware and tests check it).
+
+## Try it on the PC
+
+```sh
+pip install onnxruntime numpy pillow
+python ml/scripts/test_model.py ml/dataset/val/rain/rain_003.jpg
 ```
-pip install ultralytics esp-ppq onnx onnxruntime onnxslim   # Python 3.10-3.12
-python train_and_convert.py
+
+## Standalone demo (optional)
+
+Flash the prebuilt demo — it classifies four embedded images every 3 s and
+drives GPIO 2 on fire/flood:
+
+```sh
+cd ml/esp32-demo/prebuilt
+python -m esptool --chip esp32s3 -b 460800 write_flash --flash_mode dio --flash_size 16MB \
+  0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 esp32_farm_cls.bin
 ```
-Copy the new `farm_cls.espdl` to `esp32_farm_cls/main/model/`, then rebuild.
 
-To test other images, replace the JPGs in `esp32_farm_cls/main/test_images/` (keep the names).
+Or build it: `cd ml/esp32-demo && idf.py set-target esp32s3 build flash monitor`.
+The demo keeps its own copy of the model in `esp32-demo/main/model/`.
 
-## How it works
-1. **Train:** YOLOv8n-cls (Ultralytics), 96×96 input, 30 epochs.
-2. **Export:** PyTorch → ONNX.
-3. **Quantize:** ESP-PPQ converts ONNX to int8 `.espdl` for the ESP32-S3.
-4. **Run:** ESP-DL loads the model from flash, then decodes the JPG, resizes it to 96×96, runs YOLO and prints the class.
+## Pipeline
 
-Results: 100% validation accuracy (float) and 199/200 images correct after int8 quantization.
+1. **Train** — YOLOv8n-cls (Ultralytics), 96×96 input, 30 epochs.
+2. **Export** — PyTorch → ONNX (opset 13).
+3. **Quantize** — ESP-PPQ → int8 `.espdl`, calibrated on the training set.
+4. **Run** — ESP-DL decodes the JPEG, resizes to 96×96 and classifies (~45 ms on the ESP32-S3).
+
+Results: 100 % validation accuracy (float), 199/200 images correct after int8
+quantization. To train a custom **YOLO11n detector** on real photos instead,
+see [docs/train-custom-yolo11n.md](../docs/train-custom-yolo11n.md).

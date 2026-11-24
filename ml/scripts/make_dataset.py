@@ -2,8 +2,13 @@
 Generate a small synthetic TOP-VIEW farmland dataset with 4 classes:
 fire, flood, normal, rain.
 Output: dataset/train/<class>/*.jpg  and  dataset/val/<class>/*.jpg
-Usage:  python make_dataset.py
+Usage:  python ml/scripts/make_dataset.py
 """
+import os
+from pathlib import Path
+
+os.chdir(Path(__file__).resolve().parents[1])  # run from ml/ wherever it is called
+
 import os
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
