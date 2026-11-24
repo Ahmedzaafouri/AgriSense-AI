@@ -67,6 +67,7 @@ void app_main(void) {
     actuators_init();
     sensors_init();
     net_init_all();
+    ai_init();
 
     while (1) {
         sensors_read_all();
@@ -76,13 +77,19 @@ void app_main(void) {
             net_publish_telemetry();
             enter_rtc_deep_sleep(15); // Sleeps 15s at ~7 uA, then wakes & reboots
         }
+        // Priority: MQTT override > AI order > sensor thresholds
         if (g_state.mqtt_pump_override) {
             actuators_set_pump(g_state.mqtt_pump_on);
+        } else if (strcmp(g_state.last_ai_cmd, "EMERGENCY_STOP") == 0 ||
+                   strcmp(g_state.last_ai_cmd, "STOP_IRRIGATION") == 0) {
+            actuators_set_pump(false);
+        } else if (strcmp(g_state.last_ai_cmd, "START_IRRIGATION") == 0) {
+            actuators_set_pump(true);
         } else if (g_state.soil_pct < g_cfg.soil_min_pct) {
             actuators_set_pump(true);
         } else if (g_state.temp_c > g_cfg.temp_max_c) {
             actuators_set_pump(true);
-        } else if (strcmp(g_state.last_ai_cmd, "START_IRRIGATION") != 0) {
+        } else {
             actuators_set_pump(false);
         }
 
@@ -90,7 +97,13 @@ void app_main(void) {
             uint8_t level = g_state.mqtt_led_on ? 40 : 0;
             actuators_set_rgb(level, level, level);
         } else {
-            if (g_state.soil_pct < g_cfg.soil_min_pct) {
+            if (g_state.fire) {
+                actuators_set_rgb(80, 0, 0);       // fire: bright red
+            } else if (g_state.flood) {
+                actuators_set_rgb(60, 0, 60);      // flood: magenta
+            } else if (g_state.rain) {
+                actuators_set_rgb(0, 40, 40);      // rain: cyan
+            } else if (g_state.soil_pct < g_cfg.soil_min_pct) {
                 actuators_set_rgb(0, 0, 60);
             } else if (g_state.temp_c > g_cfg.temp_max_c) {
                 actuators_set_rgb(60, 0, 0);

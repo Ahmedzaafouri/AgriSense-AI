@@ -12,7 +12,8 @@ needed and usernames/passwords are ignored, so never publish sensitive data.
 | Topic | Direction |
 |---|---|
 | `elbahi-sd7x9/device/status` | ESP32 → dashboard |
-| `elbahi-sd7x9/device/cmd` | dashboard → ESP32 (`LED_ON`, `LED_OFF`, `PUMP_ON`, `PUMP_OFF`) |
+| `elbahi-sd7x9/device/cmd` | dashboard → ESP32 (`LED_ON`, `LED_OFF`, `PUMP_ON`, `PUMP_OFF`, `AI:<image>.jpg`) |
+| `elbahi-sd7x9/ai/result` | ESP32 → dashboard: on-device classifier result (`class`, `score`, `ms`, `executed_order`) |
 
 The random `elbahi-sd7x9` prefix avoids collisions; change it on both sides together.
 

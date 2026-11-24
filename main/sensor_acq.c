@@ -88,6 +88,12 @@ static bool parse_sensor_line(const char *line) {
     update_bool(root, "fire", &g_state.fire);
     update_state(root);
 
+    // {"ai":"fire.jpg"} -> run the farm classifier on that image
+    cJSON *ai = cJSON_GetObjectItemCaseSensitive(root, "ai");
+    if (cJSON_IsString(ai) && ai->valuestring != NULL) {
+        ai_request_image(ai->valuestring);
+    }
+
     cJSON_Delete(root);
     simulator_active = true;
     ESP_LOGI(TAG, "Sensor metrics received: temp=%.1fC hum=%.1f%% soil=%d%%",

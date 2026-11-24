@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     char wifi_ssid[32];
     char wifi_pass[64];
@@ -32,7 +36,11 @@ typedef struct {
     bool mqtt_pump_on;
     bool pump_on;
     char last_ai_cmd[32];
+    char ai_class[8];      // last AI result: fire/flood/normal/rain ("" = none yet)
+    float ai_score;        // confidence of ai_class, 0..1
 } device_state_t;
+
+#define AGRI_AI_RESULT_TOPIC "elbahi-sd7x9/ai/result"
 
 extern device_config_t g_cfg;
 extern device_state_t g_state;
@@ -55,11 +63,10 @@ void net_init_all(void);
 void net_publish_telemetry(void);
 void net_publish_msg(const char *topic, const char *payload);
 
-// Member 4 (Edge-AI YOLO11n)
-#ifdef __cplusplus
-extern "C" {
-#endif
-void execute_ai_image_command(const char *filename);
+// Member 4 (Edge-AI farm classifier, ESP-DL)
+void ai_init(void);                                  // load model, start AI task
+bool ai_request_image(const char *filename);         // queue a JPEG (any task)
+void execute_ai_image_command(const char *filename); // run now (AI task only)
 #ifdef __cplusplus
 }
 #endif

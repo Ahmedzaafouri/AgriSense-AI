@@ -10,12 +10,13 @@ Stages (each prints PASS / FAIL / SKIP, exit code is 1 if anything FAILs):
   partitions partitions.csv / sdkconfig.defaults give SPIFFS "storage" to the app
   model      smart_farm_yolo_esp32s3/farm_cls.onnx accuracy on dataset/val
   android    Gradle unit tests (needs Java)                       [auto-skip]
-  firmware   idf.py build (needs ESP-IDF exported, IDF_PATH)       [auto-skip]
+  firmware   idf.py build (exported ESP-IDF or Windows installer)  [auto-skip]
   e2e        simulator -> public broker -> web server -> /api/status
              on a private random topic (needs internet)             [auto-skip]
-  hil        PC emulator -> ESP32 serial -> ESP32 MQTT telemetry, plus
-             PUMP_ON/PUMP_OFF commands and SPIFFS mount at boot
-             (needs --port and a flashed board)                     [opt-in]
+  hil        on a flashed board: boot log (SPIFFS, AI model load), PC
+             emulator -> ESP32 serial -> MQTT telemetry for every state,
+             on-device AI on the 4 demo images (serial + MQTT requests,
+             bad input), PUMP_ON/PUMP_OFF  (needs --port)            [opt-in]
 
 Usage:
   python tools/test_all.py                      # everything that can run here
@@ -54,6 +55,7 @@ MODEL_DIR = ROOT / "smart_farm_yolo_esp32s3"
 BROKER = os.getenv("MQTT_HOST", "broker.emqx.io")
 BROKER_PORT = int(os.getenv("MQTT_PORT", "1883"))
 STATUS_TOPIC = "elbahi-sd7x9/device/status"
+AI_TOPIC = "elbahi-sd7x9/ai/result"
 CMD_TOPIC = "elbahi-sd7x9/device/cmd"
 STATES = ("normal", "rain", "flood", "fire")
 
@@ -123,12 +125,19 @@ def stage_contract(_args) -> str:
     for f in ("normal", "rain", "flood", "fire"):
         check(f'"{f}"' in sensor_c, f"firmware does not accept state '{f}'")
     check(STATUS_TOPIC in net_c and CMD_TOPIC in net_c, "firmware MQTT topics changed")
+    ai_cpp = (ROOT / "main" / "ai_farm_cls.cpp").read_text(encoding="utf-8")
+    names = re.search(r"farm_cat_names\[\]\s*=\s*\{([^}]*)\}", ai_cpp).group(1)
+    check(re.findall(r'"(\w+)"', names) == ["fire", "flood", "normal", "rain"],
+          "firmware class order differs from training order fire/flood/normal/rain")
+    check('"AI:"' in net_c and '"ai"' in sensor_c, "AI request not wired to MQTT and serial")
+    for key in ("ai_class", "ai_score", "ai_cmd"):
+        check(f'"{key}"' in net_c, f"telemetry lacks {key}")
     for path in (WEB / ".env.example",
                  ANDROID / "app/src/main/java/com/example/smartdev/data/MqttConfig.kt",
                  TOOLS / "esp32_mqtt_dashboard_simulator.py"):
         check(STATUS_TOPIC in path.read_text(encoding="utf-8"),
               f"{path.relative_to(ROOT)} does not use topic {STATUS_TOPIC}")
-    return f"{len(published)} telemetry keys, topics consistent"
+    return f"{len(published)} telemetry keys, topics and AI wiring consistent"
 
 
 def stage_emulator(_args) -> str:
@@ -232,7 +241,14 @@ def stage_partitions(_args) -> str:
           "no 'storage' spiffs partition")
     fs_c = (ROOT / "main" / "flash_storage.c").read_text(encoding="utf-8")
     check('"storage"' in fs_c, "flash_storage.c partition label mismatch")
-    return f"storage = {int(names['storage'][4], 0) // 1024} KB"
+    app_size = int(names["factory"][4], 0)
+    msg = f"app {app_size // 1024} KB, storage {int(names['storage'][4], 0) // 1024} KB"
+    bin_path = ROOT / "build" / "smartdevice_project.bin"
+    if bin_path.exists():
+        used = bin_path.stat().st_size
+        check(used <= app_size, f"firmware {used} B does not fit the {app_size} B app partition")
+        msg += f", firmware uses {used * 100 // app_size}%"
+    return msg
 
 
 def stage_model(_args) -> str:
@@ -274,16 +290,32 @@ def stage_android(_args) -> str:
     return "StatusNormalizerTest passed"
 
 
-def stage_firmware(_args) -> str:
+def idf_command(*idf_args: str) -> tuple[list[str], dict]:
+    """Command line that runs idf.py, activating ESP-IDF if needed."""
+    env = {k: v for k, v in os.environ.items() if k not in ("MSYSTEM", "MSYSTEM_PREFIX")}
     idf = shutil.which("idf.py") or shutil.which("idf.py.exe")
-    if not os.getenv("IDF_PATH") or not idf:
-        raise Skip("ESP-IDF not exported (run export.ps1 / export.sh first)")
-    cmd = [idf, "set-target", "esp32s3"] if not (ROOT / "sdkconfig").exists() else None
-    if cmd:
-        subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True, timeout=600)
-    out = subprocess.run([idf, "build"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
-    check(out.returncode == 0, "idf.py build failed:\n" + out.stdout[-4000:])
-    return "build ok"
+    if os.getenv("IDF_PATH") and idf:
+        return [idf, *idf_args], env
+    # Windows installer (EIM): C:/Espressif/tools/Microsoft.v<ver>.PowerShell_profile.ps1
+    tools = Path(os.getenv("IDF_TOOLS_PATH", "C:/Espressif/tools"))
+    profiles = sorted(tools.glob("Microsoft.v*.PowerShell_profile.ps1")) if os.name == "nt" else []
+    if not profiles:
+        raise Skip("ESP-IDF not found (export it, or install with the Espressif installer)")
+    quoted = " ".join(f"'{a}'" for a in idf_args)
+    ps = f". '{profiles[-1]}' *> $null; idf.py {quoted}; exit $LASTEXITCODE"
+    return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], env
+
+
+def stage_firmware(_args) -> str:
+    if not (ROOT / "sdkconfig").exists():
+        cmd, env = idf_command("set-target", "esp32s3")
+        subprocess.run(cmd, cwd=ROOT, env=env, check=True, capture_output=True, timeout=900)
+    cmd, env = idf_command("build")
+    out = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=1800)
+    check(out.returncode == 0, "idf.py build failed:\n" + out.stdout[-4000:] + out.stderr[-2000:])
+    m = re.search(r"binary size (0x[0-9a-f]+) bytes.*?(\d+)%\) ?\s*free", out.stdout, re.S)
+    return f"build ok, app {int(m.group(1), 16) // 1024} KB ({m.group(2)}% free)" if m else "build ok"
 
 
 def stage_e2e(args) -> str:
@@ -362,7 +394,7 @@ def stage_hil(args) -> str:
         raise Skip("pyserial not installed (pip install pyserial)")
     emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
 
-    telemetry: list[dict] = []
+    messages: list[tuple[str, dict]] = []  # (topic, payload) from the broker
     lock = threading.Condition()
 
     def on_message(_c, _u, msg):
@@ -371,12 +403,12 @@ def stage_hil(args) -> str:
         except ValueError:
             return
         with lock:
-            telemetry.append(data)
+            messages.append((msg.topic, data))
             lock.notify_all()
 
     client = mqtt_client("hil")
     client.on_message = on_message
-    client.subscribe(STATUS_TOPIC, qos=1)
+    client.subscribe([(STATUS_TOPIC, 1), (AI_TOPIC, 1)])
 
     logs: list[str] = []
     stop = threading.Event()
@@ -396,39 +428,51 @@ def stage_hil(args) -> str:
                 if args.verbose:
                     print(f"      [ESP32] {line}")
 
-    def wait_for(pred, timeout, what):
+    def wait_for(pred, timeout, what, topic=STATUS_TOPIC):
         deadline = time.time() + timeout
         with lock:
-            start = len(telemetry)
+            start = len(messages)
             while True:
-                for t in telemetry[start:]:
-                    if pred(t):
-                        return t
-                start = len(telemetry)
+                for tp, data in messages[start:]:
+                    if tp == topic and pred(data):
+                        return data
+                start = len(messages)
                 left = deadline - time.time()
                 if left <= 0:
-                    last = telemetry[-1] if telemetry else None
-                    raise AssertionError(f"{what}: no matching telemetry in {timeout}s (last: {last})")
+                    last = next((d for tp, d in reversed(messages) if tp == topic), None)
+                    raise AssertionError(f"{what}: nothing matching on {topic} in {timeout}s (last: {last})")
                 lock.wait(left)
+
+    def wait_log(text, timeout):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if any(text in line for line in logs):
+                return True
+            time.sleep(0.2)
+        return False
+
+    def send(obj):
+        ser.write((json.dumps(obj, separators=(",", ":")) + "\n").encode())
 
     t = threading.Thread(target=reader, daemon=True)
     t.start()
+    results = []
     try:
-        # Reset via EN (RTS) so the boot log, including the SPIFFS mount, is captured.
+        # 1. Reset via EN (RTS) so the boot log (SPIFFS mount, model load) is captured.
         ser.rts = True
         time.sleep(0.15)
         ser.rts = False
-        wait_for(lambda _t: True, 60, "boot + Wi-Fi + MQTT")
-        boot = "\n".join(logs)
-        if logs:
+        wait_for(lambda _d: True, 90, "boot + Wi-Fi + MQTT")
+        has_console = bool(logs)
+        if has_console:
+            boot = "\n".join(logs)
             check("SPIFFS mount failed" not in boot, "SPIFFS mount failed at boot")
-            spiffs = "SPIFFS mounted" in boot
-        else:
-            spiffs = None  # console not on this port; nothing to check
+            check("SPIFFS mounted" in boot, "no 'SPIFFS mounted' in boot log")
+            check(wait_log("Farm classifier ready", 30), "AI model did not load (no 'Farm classifier ready')")
+            check(not any("Guru Meditation" in l or "abort()" in l for l in logs), "ESP32 crashed")
+            results.append("boot: SPIFFS + model ok")
 
-        def send(metrics):
-            ser.write((json.dumps(metrics, separators=(",", ":")) + "\n").encode())
-
+        # 2. Serial sensor emulator -> ESP32 -> MQTT telemetry, every state.
         for i, state in enumerate(STATES):
             m = {**emu.DEFAULT_METRICS, "rain": state == "rain", "flood": state == "flood",
                  "fire": state == "fire", "state": state, "temp": round(20.3 + i, 1),
@@ -438,16 +482,56 @@ def stage_hil(args) -> str:
             check(got.get("state") == state, f"{state}: ESP32 published state {got.get('state')}")
             check(abs(got.get("temp", -99) - m["temp"]) < 0.05, f"{state}: temp {got.get('temp')}")
             check(state == "normal" or got.get(state) is True, f"{state}: flag missing")
+        results.append("4 serial states")
 
-        for cmd, expect in (("PUMP_ON", True), ("PUMP_OFF", False)):
+        # 3. On-device AI on every demo image (serial request) -> result + action.
+        expected = {"fire": ("START_IRRIGATION", True), "flood": ("EMERGENCY_STOP", False),
+                    "rain": ("STOP_IRRIGATION", False), "normal": ("NONE", False)}
+        times = []
+        for cls in ("fire", "flood", "rain", "normal"):
+            img = f"{cls}.jpg"
+            send({"ai": img})
+            res = wait_for(lambda d, img=img: d.get("image") == img, 30, f"AI {img}", AI_TOPIC)
+            check("error" not in res, f"AI {img}: {res.get('error')}")
+            check(res["class"] == cls, f"AI {img}: predicted {res['class']} ({res['score']:.0%})")
+            order, pump = expected[cls]
+            check(res["executed_order"] == order, f"AI {img}: order {res['executed_order']}")
+            tel = wait_for(lambda d, cls=cls: d.get("ai_class") == cls, 15, f"telemetry after {img}")
+            check(tel.get("state") == cls and tel.get("ai_cmd") == order, f"{img}: telemetry {tel}")
+            check(tel.get("pump") is pump, f"{img}: pump={tel.get('pump')}, expected {pump}")
+            times.append(res["ms"])
+        results.append(f"AI 4/4 correct ({min(times)}-{max(times)} ms)")
+
+        # 4. AI via MQTT command, plus rejected / missing images.
+        client.publish(CMD_TOPIC, "AI:rain.jpg", qos=1).wait_for_publish(5)
+        res = wait_for(lambda d: d.get("image") == "rain.jpg", 30, "MQTT AI:rain.jpg", AI_TOPIC)
+        check(res.get("class") == "rain", f"MQTT AI:rain.jpg -> {res}")
+        for bad, err in (("../x.jpg", "invalid_filename"), ("missing.jpg", "file_not_found")):
+            client.publish(CMD_TOPIC, f"AI:{bad}", qos=1).wait_for_publish(5)
+            res = wait_for(lambda d, bad=bad: d.get("image") == bad, 30, f"AI:{bad}", AI_TOPIC)
+            check(res.get("error") == err, f"AI:{bad} -> {res}")
+        results.append("MQTT AI + bad input")
+
+        # 5. MQTT pump commands (override every automatic rule).
+        for cmd, want in (("PUMP_ON", True), ("PUMP_OFF", False)):
             client.publish(CMD_TOPIC, cmd, qos=1).wait_for_publish(5)
-            got = wait_for(lambda x: "pump" in x and x["pump"] is expect, 20, cmd)
-            check(got["pump"] is expect, cmd)
+            got = wait_for(lambda x, want=want: x.get("pump") is want, 20, cmd)
+            check(got["pump"] is want, cmd)
+        results.append("pump commands")
 
-        send({**emu.DEFAULT_METRICS, "uptime": 6000})
-        note = {True: "SPIFFS mounted", False: "SPIFFS log not seen", None: "no console logs"}[spiffs]
-        return f"4 serial states + pump commands ok, {note}"
+        if has_console:
+            check(not any("Guru Meditation" in l or "abort()" in l for l in logs), "ESP32 crashed")
+        else:
+            results.append("no console logs on this port")
+        return ", ".join(results)
     finally:
+        # Leave the board in a clean state: reboot clears the MQTT pump override.
+        try:
+            ser.rts = True
+            time.sleep(0.15)
+            ser.rts = False
+        except Exception:  # noqa: BLE001
+            pass
         stop.set()
         ser.close()
         client.loop_stop()

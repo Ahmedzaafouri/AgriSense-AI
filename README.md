@@ -81,11 +81,53 @@ Web dashboard: see [RUN_DASHBOARD_FROM_GITHUB.md](RUN_DASHBOARD_FROM_GITHUB.md) 
 
 ## Edge-AI model (farm-state classifier)
 
-The trained `fire / flood / normal / rain` classifier, its dataset, training
-scripts and a standalone ESP-IDF test project live in
-[smart_farm_yolo_esp32s3/](smart_farm_yolo_esp32s3/README.md). For training a
-custom YOLO11n detector on your own photos, see
+The firmware embeds the trained `fire / flood / normal / rain` classifier
+([smart_farm_yolo_esp32s3/farm_cls.espdl](smart_farm_yolo_esp32s3/README.md),
+YOLOv8n-cls, int8 ESP-DL, 96x96 input) and runs it on-device in
+[main/ai_farm_cls.cpp](main/ai_farm_cls.cpp). Retrain with
+`smart_farm_yolo_esp32s3/train_and_convert.py` and rebuild: the new model is
+picked up automatically.
+
+Request a classification with either:
+
+| Channel | Message |
+|---|---|
+| MQTT `elbahi-sd7x9/device/cmd` | `AI:fire.jpg` |
+| Serial (emulator line) | `{"ai":"fire.jpg"}` |
+
+The image is read from `/storage/images/<name>` on SPIFFS, otherwise from the
+demo images built into the firmware (`fire.jpg`, `flood.jpg`, `normal.jpg`,
+`rain.jpg`). The result goes to `elbahi-sd7x9/ai/result`:
+
+```json
+{"image":"fire.jpg","source":"embedded","class":"fire","score":0.998,"ms":45,"executed_order":"START_IRRIGATION"}
+```
+
+| Class | Order | Pump | RGB LED |
+|---|---|---|---|
+| fire | `START_IRRIGATION` | on | red |
+| flood | `EMERGENCY_STOP` | off | magenta |
+| rain | `STOP_IRRIGATION` | off | cyan |
+| normal | `NONE` | sensor rules | sensor rules |
+
+Pump priority: MQTT `PUMP_ON`/`PUMP_OFF` > AI order > soil/temperature
+thresholds. Telemetry also carries `ai_class`, `ai_score` and `ai_cmd`, and
+the device `state` / alert flags follow the latest AI result (until the next
+serial reading changes them).
+
+Because the model is embedded, the app partition is 6 MB (`partitions.csv`);
+the rest of the 16 MB flash is the SPIFFS `storage` partition.
+
+To train a custom YOLO11n detector on your own photos, see
 [TRAIN_CUSTOM_YOLO11N.md](smart_farm_yolo_esp32s3/TRAIN_CUSTOM_YOLO11N.md).
+
+### Build and flash
+
+```sh
+idf.py set-target esp32s3     # first time only
+idf.py build
+idf.py -p COM6 flash monitor  # use the UART (CH343/CP210x) USB port
+```
 
 ## Testing everything
 
@@ -103,12 +145,12 @@ python tools/test_all.py --only web,e2e # selected stages
 
 | Stage | What it checks |
 |---|---|
-| `contract` | JSON keys and MQTT topics match across firmware, emulator, web and Android |
+| `contract` | JSON keys, MQTT topics, AI class order and AI wiring match across firmware, emulator, web and Android |
 | `emulator` / `simulator` | the two Python simulators produce valid payloads for every state |
 | `web` | `webdashboard/server.js` `normalize()` on every simulated payload |
-| `partitions` | `partitions.csv` + `sdkconfig.defaults` give the app its SPIFFS `storage` |
+| `partitions` | `partitions.csv` + `sdkconfig.defaults` are consistent and the built firmware fits |
 | `model` | `farm_cls.onnx` accuracy on `dataset/val` and the firmware test images |
 | `android` | Gradle unit tests (skipped without Java) |
-| `firmware` | `idf.py build` (skipped unless ESP-IDF is exported) |
+| `firmware` | `idf.py build` (uses an exported ESP-IDF, or finds the Windows installer's profile) |
 | `e2e` | simulator → `broker.emqx.io` → web server → `/api/status`, on a private random topic |
-| `hil` | PC serial emulator → ESP32 → MQTT telemetry for all 4 states, `PUMP_ON`/`PUMP_OFF`, SPIFFS mount at boot |
+| `hil` | on a flashed board: boot log (SPIFFS + model load), serial emulator → ESP32 → MQTT for all 4 states, on-device AI on the 4 demo images (serial and MQTT, bad input), `PUMP_ON`/`PUMP_OFF` |

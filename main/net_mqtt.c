@@ -68,6 +68,13 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
                 g_state.mqtt_pump_override = true;
                 g_state.mqtt_pump_on = false;
                 actuators_set_pump(false);
+            } else if (event->data_len > 3 && event->data_len < 64 &&
+                       memcmp(event->data, "AI:", 3) == 0) {
+                // "AI:<file>.jpg" -> classify /storage/images/<file> (or demo image)
+                char filename[64];
+                memcpy(filename, event->data + 3, (size_t)event->data_len - 3);
+                filename[event->data_len - 3] = '\0';
+                ai_request_image(filename);
             } else {
                 ESP_LOGW(TAG, "Ignoring unknown MQTT command");
             }
@@ -193,6 +200,9 @@ void net_publish_telemetry(void) {
         !add_bool(root, "flood", g_state.flood) ||
         !add_bool(root, "fire", g_state.fire) ||
         !add_bool(root, "pump", g_state.pump_on) ||
+        cJSON_AddStringToObject(root, "ai_class", g_state.ai_class) == NULL ||
+        !add_number(root, "ai_score", g_state.ai_score) ||
+        cJSON_AddStringToObject(root, "ai_cmd", g_state.last_ai_cmd) == NULL ||
         cJSON_AddStringToObject(root, "state", g_state.state) == NULL) {
         cJSON_Delete(root);
         ESP_LOGE(TAG, "Failed to build telemetry JSON");

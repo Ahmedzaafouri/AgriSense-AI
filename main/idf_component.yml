@@ -1,3 +1,4 @@
 dependencies:
   idf: ">=5.3.0"
   espressif/led_strip: "^2.5.0"
+  espressif/esp-dl: "~3.3.0"
