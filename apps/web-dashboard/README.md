@@ -2,7 +2,7 @@
 
 Node server that subscribes to ESP32 telemetry over MQTT and streams it to the
 browser (Server-Sent Events). Each state — normal, rain, flood, fire — has its own
-full-page animation. Setup: see [RUN_DASHBOARD_FROM_GITHUB.md](../RUN_DASHBOARD_FROM_GITHUB.md).
+full-page animation. Setup: see [docs/web-dashboard.md](../../docs/web-dashboard.md).
 
 Accepted JSON keys (aliases in `server.js`):
 

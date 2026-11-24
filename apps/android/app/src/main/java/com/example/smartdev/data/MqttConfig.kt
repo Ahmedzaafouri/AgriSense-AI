@@ -1,8 +1,8 @@
 package com.example.smartdev.data
 
 /**
- * Broker settings: the same defaults as webdashboard/.env.example
- * (see communication.md). Change the topic prefix on both the ESP32 and here.
+ * Broker settings: the same defaults as apps/web-dashboard/.env.example
+ * (see docs/mqtt-protocol.md). Change the topic prefix on both the ESP32 and here.
  */
 object MqttConfig {
     const val HOST = "broker.emqx.io"

@@ -33,7 +33,7 @@ data class GreenhouseStatus(
 )
 
 /**
- * Port of `normalize()` from webdashboard/server.js: accepts the several field
+ * Port of `normalize()` from apps/web-dashboard/server.js: accepts the several field
  * aliases the ESP32 firmware may use and derives the alert flags and state.
  */
 object StatusNormalizer {

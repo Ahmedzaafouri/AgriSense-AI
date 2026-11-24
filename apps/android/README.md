@@ -9,7 +9,7 @@
 ## Open and run
 
 1. Open Android Studio.
-2. Choose **Open** and select `androiddsmartdev`.
+2. Choose **Open** and select `apps/android`.
 3. Wait for Gradle synchronization.
 4. Enable an Internet connection on the emulator or phone.
 5. Select an emulator or connected device.

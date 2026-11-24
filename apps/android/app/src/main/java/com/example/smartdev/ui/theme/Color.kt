@@ -3,7 +3,7 @@ package com.example.smartdev.ui.theme
 import androidx.compose.ui.graphics.Color
 import com.example.smartdev.data.GreenhouseState
 
-// Same tokens as webdashboard/public/styles.css :root
+// Same tokens as apps/web-dashboard/public/styles.css :root
 val Green = Color(0xFF79BD43)
 val GreenDark = Color(0xFF2E5D43)
 val Ink = Color(0xFF16372B)
