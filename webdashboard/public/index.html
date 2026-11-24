@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AgriSense Dashboard</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body data-state="waiting">
+  <div class="fx-layer" aria-hidden="true">
+    <div class="sun"></div>
+    <div class="clouds"></div>
+    <div class="water"><div class="wave wave-back"></div><div class="wave wave-front"></div></div>
+    <div class="vignette"></div>
+    <canvas id="fx"></canvas>
+    <div class="flash"></div>
+  </div>
+
+  <main class="dashboard">
+    <header>
+      <div>
+        <p class="eyebrow">SMART GREENHOUSE</p>
+        <h1>AgriSense <span>Control Center</span></h1>
+      </div>
+      <div class="connection">
+        <span id="connectionDot" class="dot"></span>
+        <span id="connectionText">Connecting</span>
+      </div>
+    </header>
+
+    <section class="status-banner" id="statusBanner">
+      <div class="state-heading">
+        <div class="state-icon" aria-hidden="true">
+          <svg class="icon-normal" viewBox="0 0 48 48"><g class="rays"><path d="M24 3v7M24 38v7M3 24h7M38 24h7M9 9l5 5M34 34l5 5M9 39l5-5M34 14l5-5"/></g><circle cx="24" cy="24" r="9"/></svg>
+          <svg class="icon-rain" viewBox="0 0 48 48"><path class="cloud" d="M14 28a8 8 0 0 1 1-16 11 11 0 0 1 21 3 7 7 0 0 1-1 13z"/><path class="drops" d="M17 33l-2 6M25 33l-2 6M33 33l-2 6"/></svg>
+          <svg class="icon-flood" viewBox="0 0 48 48"><path class="w1" d="M-8 22q6-6 12 0t12 0 12 0 12 0 12 0 12 0"/><path class="w2" d="M-8 32q6-6 12 0t12 0 12 0 12 0 12 0 12 0"/></svg>
+          <svg class="icon-fire" viewBox="0 0 48 48"><path class="flame" d="M24 44c-9 0-14-6-14-13 0-8 7-12 8-20 4 3 6 7 6 11 2-2 3-5 3-8 6 4 11 10 11 17 0 7-5 13-14 13z"/><path class="core" d="M24 44c-4 0-6-3-6-6 0-4 4-6 5-10 3 3 7 6 7 10 0 3-2 6-6 6z"/></svg>
+        </div>
+        <div>
+          <p>Current condition</p>
+          <h2 id="stateValue">Waiting</h2>
+        </div>
+      </div>
+      <div class="status-icons">
+        <span id="rainBadge" class="badge">No rain</span>
+        <span id="fireBadge" class="badge">Fire clear</span>
+      </div>
+    </section>
+
+    <section class="metrics-grid">
+      <article class="metric primary">
+        <p>Air temperature</p>
+        <div><strong id="airTemperature">--</strong><span>°C</span></div>
+        <small id="temperatureHint">Waiting for sensor data</small>
+      </article>
+      <article class="metric primary">
+        <p>Air humidity</p>
+        <div><strong id="airHumidity">--</strong><span>%</span></div>
+        <small id="humidityHint">Waiting for sensor data</small>
+      </article>
+      <article class="metric">
+        <p>Earth temperature</p>
+        <div><strong id="soilTemperature">--</strong><span>°C</span></div>
+      </article>
+      <article class="metric">
+        <p>Earth humidity</p>
+        <div><strong id="soilHumidity">--</strong><span>%</span></div>
+      </article>
+      <article class="metric">
+        <p>Battery</p>
+        <div><strong id="battery">--</strong><span>%</span></div>
+      </article>
+      <article class="metric">
+        <p>Light level</p>
+        <div><strong id="light">--</strong><span>lux</span></div>
+      </article>
+      <article class="metric">
+        <p>Pressure</p>
+        <div><strong id="pressure">--</strong><span>hPa</span></div>
+      </article>
+      <article class="metric">
+        <p>CO₂</p>
+        <div><strong id="co2">--</strong><span>ppm</span></div>
+      </article>
+      <article class="metric">
+        <p>Wind speed</p>
+        <div><strong id="windSpeed">--</strong><span>km/h</span></div>
+      </article>
+      <article class="metric">
+        <p>Device uptime</p>
+        <div><strong id="uptime">--</strong><span>s</span></div>
+      </article>
+    </section>
+
+    <section class="lower-grid">
+      <article class="panel">
+        <div class="panel-heading">
+          <div>
+            <p>Telemetry</p>
+            <h3>Temperature history</h3>
+          </div>
+          <span id="lastUpdate">No updates</span>
+        </div>
+        <canvas id="historyChart" aria-label="Temperature history chart"></canvas>
+      </article>
+    </section>
+  </main>
+  <script src="/fx.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

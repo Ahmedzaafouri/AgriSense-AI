@@ -76,3 +76,5 @@ Then enter a full or partial metrics JSON object, for example:
 Manual mode accepts full or partial JSON objects, fills omitted fields with
 their previous values, and calculates uptime. The `<temp> <hum>` input format
 is also supported in manual mode.
+
+Web dashboard: see [RUN_DASHBOARD_FROM_GITHUB.md](RUN_DASHBOARD_FROM_GITHUB.md) · MQTT protocol: [communication.md](communication.md)

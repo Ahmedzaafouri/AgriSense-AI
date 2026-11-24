@@ -1,0 +1,16 @@
+{
+  "name": "agrisense-web-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MQTT-backed AgriSense greenhouse dashboard",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "mqtt": "^5.14.1"
+  }
+}

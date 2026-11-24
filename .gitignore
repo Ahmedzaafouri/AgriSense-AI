@@ -1,7 +1,21 @@
+# ESP-IDF
 build/
-.venv/
+**/build/
 sdkconfig
 sdkconfig.old
 managed_components/
-__pycache__/
 main/wifi_secret.h
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Web dashboard
+webdashboard/node_modules/
+webdashboard/.env
+
+# Android
+.gradle/
+.idea/
+local.properties
