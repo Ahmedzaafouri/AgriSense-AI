@@ -170,7 +170,7 @@ void storage_init_and_load_cfg(void)
     /* ---- Kconfig defaults (B12) ---------------------------------------- */
     copy_str(g_cfg.wifi_ssid, sizeof(g_cfg.wifi_ssid), CONFIG_AGRISENSE_WIFI_SSID);
     copy_str(g_cfg.wifi_pass, sizeof(g_cfg.wifi_pass), CONFIG_AGRISENSE_WIFI_PASSWORD);
-    copy_str(g_cfg.mqtt_uri,  sizeof(g_cfg.mqtt_uri),  "mqtt://broker.hivemq.com:1883");
+    copy_str(g_cfg.mqtt_uri,  sizeof(g_cfg.mqtt_uri),  "mqtt://broker.emqx.io:1883");
     g_cfg.soil_min_pct    = 35;
     g_cfg.temp_max_c      = 32.0f;
     g_cfg.sample_period_s = 5;

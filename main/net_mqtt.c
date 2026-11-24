@@ -192,6 +192,7 @@ void net_publish_telemetry(void) {
         !add_bool(root, "rain", g_state.rain) ||
         !add_bool(root, "flood", g_state.flood) ||
         !add_bool(root, "fire", g_state.fire) ||
+        !add_bool(root, "pump", g_state.pump_on) ||
         cJSON_AddStringToObject(root, "state", g_state.state) == NULL) {
         cJSON_Delete(root);
         ESP_LOGE(TAG, "Failed to build telemetry JSON");

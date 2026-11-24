@@ -141,7 +141,8 @@ void sensors_init(void) {
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
     };
     uart_param_config(UART_NUM_0, &uart_cfg);
-    uart_driver_install(UART_NUM_0, 512, 0, 0, NULL, 0);
+    // Room for several emulator lines (~250 B each) per sample period.
+    uart_driver_install(UART_NUM_0, 4096, 0, 0, NULL, 0);
 
     g_state.temp_c = 24.5f;
     g_state.hum_pct = 55.0f;
@@ -170,9 +171,11 @@ void sensors_read_all(void) {
         g_state.soil_pct = ((sum / 16) * 100) / 4095;
     }
 
+    // Drain everything received since the last sample period; reading only
+    // one chunk let the RX ring buffer overflow and split JSON lines.
     uint8_t rx_buf[256];
-    int len = uart_read_bytes(UART_NUM_0, rx_buf, sizeof(rx_buf) - 1, pdMS_TO_TICKS(20));
-    if (len > 0) {
+    int len;
+    while ((len = uart_read_bytes(UART_NUM_0, rx_buf, sizeof(rx_buf), pdMS_TO_TICKS(20))) > 0) {
         process_serial_bytes(rx_buf, (size_t)len);
     }
 }

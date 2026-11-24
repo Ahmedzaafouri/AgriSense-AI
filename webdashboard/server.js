@@ -32,6 +32,7 @@ const initialStatus = {
 };
 
 let status = { ...initialStatus };
+let mqttClient = null;
 let history = [];
 const subscribers = new Set();
 
@@ -143,35 +144,41 @@ const mqttOptions = {
   reconnectPeriod: 3000,
 };
 
-const host = process.env.MQTT_HOST || "broker.emqx.io";
-const mqttPort = Number(process.env.MQTT_PORT || 1883);
-const protocol = process.env.MQTT_PROTOCOL || "mqtt";
-const mqttClient = mqtt.connect(`${protocol}://${host}:${mqttPort}`, mqttOptions);
+function start() {
+  const host = process.env.MQTT_HOST || "broker.emqx.io";
+  const mqttPort = Number(process.env.MQTT_PORT || 1883);
+  const protocol = process.env.MQTT_PROTOCOL || "mqtt";
+  mqttClient = mqtt.connect(`${protocol}://${host}:${mqttPort}`, mqttOptions);
 
-mqttClient.on("connect", () => {
-  mqttClient.subscribe(telemetryTopic, { qos: 1 }, (error) => {
-    if (error) console.error("MQTT subscription failed:", error.message);
+  mqttClient.on("connect", () => {
+    mqttClient.subscribe(telemetryTopic, { qos: 1 }, (error) => {
+      if (error) console.error("MQTT subscription failed:", error.message);
+    });
+    publishEvent({ mqttConnected: true, status });
+    console.log(`Connected to MQTT and subscribed to ${telemetryTopic}`);
   });
-  publishEvent({ mqttConnected: true, status });
-  console.log(`Connected to MQTT and subscribed to ${telemetryTopic}`);
-});
 
-mqttClient.on("message", (_topic, message) => {
-  try {
-    const payload = JSON.parse(message.toString());
-    status = normalize(payload);
-    history.push({ ...status });
-    if (history.length > 100) history.shift();
-    publishEvent({ mqttConnected: true, status, history });
-  } catch (error) {
-    console.error("Invalid MQTT JSON:", error.message);
-  }
-});
+  mqttClient.on("message", (_topic, message) => {
+    try {
+      const payload = JSON.parse(message.toString());
+      status = normalize(payload);
+      history.push({ ...status });
+      if (history.length > 100) history.shift();
+      publishEvent({ mqttConnected: true, status, history });
+    } catch (error) {
+      console.error("Invalid MQTT JSON:", error.message);
+    }
+  });
 
-mqttClient.on("reconnect", () => publishEvent({ mqttConnected: false, status }));
-mqttClient.on("close", () => publishEvent({ mqttConnected: false, status }));
-mqttClient.on("error", (error) => console.error("MQTT error:", error.message));
+  mqttClient.on("reconnect", () => publishEvent({ mqttConnected: false, status }));
+  mqttClient.on("close", () => publishEvent({ mqttConnected: false, status }));
+  mqttClient.on("error", (error) => console.error("MQTT error:", error.message));
 
-app.listen(port, () => {
-  console.log(`AgriSense dashboard listening at http://localhost:${port}`);
-});
+  app.listen(port, () => {
+    console.log(`AgriSense dashboard listening at http://localhost:${port}`);
+  });
+}
+
+if (require.main === module) start();
+
+module.exports = { normalize, determineState, app, start };

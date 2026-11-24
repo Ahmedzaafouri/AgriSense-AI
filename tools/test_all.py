@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Run every AgriSense-AI check from one place.
+
+Stages (each prints PASS / FAIL / SKIP, exit code is 1 if anything FAILs):
+
+  contract   firmware <-> emulator <-> dashboards agree on JSON keys/topics
+  emulator   tools/pc_sensor_emulator.py input parsing and generation
+  simulator  tools/esp32_mqtt_dashboard_simulator.py payload for every state
+  web        webdashboard/server.js normalize() on every simulated payload
+  partitions partitions.csv / sdkconfig.defaults give SPIFFS "storage" to the app
+  model      smart_farm_yolo_esp32s3/farm_cls.onnx accuracy on dataset/val
+  android    Gradle unit tests (needs Java)                       [auto-skip]
+  firmware   idf.py build (needs ESP-IDF exported, IDF_PATH)       [auto-skip]
+  e2e        simulator -> public broker -> web server -> /api/status
+             on a private random topic (needs internet)             [auto-skip]
+  hil        PC emulator -> ESP32 serial -> ESP32 MQTT telemetry, plus
+             PUMP_ON/PUMP_OFF commands and SPIFFS mount at boot
+             (needs --port and a flashed board)                     [opt-in]
+
+Usage:
+  python tools/test_all.py                      # everything that can run here
+  python tools/test_all.py --offline            # no network stages
+  python tools/test_all.py --port COM5          # also run hardware-in-the-loop
+  python tools/test_all.py --only web,model     # selected stages
+
+Python deps: pip install paho-mqtt pyserial onnxruntime numpy pillow
+Node deps:   cd webdashboard && npm install
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "tools"
+WEB = ROOT / "webdashboard"
+ANDROID = ROOT / "androiddsmartdev"
+MODEL_DIR = ROOT / "smart_farm_yolo_esp32s3"
+
+BROKER = os.getenv("MQTT_HOST", "broker.emqx.io")
+BROKER_PORT = int(os.getenv("MQTT_PORT", "1883"))
+STATUS_TOPIC = "elbahi-sd7x9/device/status"
+CMD_TOPIC = "elbahi-sd7x9/device/cmd"
+STATES = ("normal", "rain", "flood", "fire")
+
+
+class Skip(Exception):
+    """Raised by a stage that cannot run in this environment."""
+
+
+def check(cond: bool, msg: str) -> None:
+    if not cond:
+        raise AssertionError(msg)
+
+
+def load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def broker_reachable() -> bool:
+    try:
+        with socket.create_connection((BROKER, BROKER_PORT), timeout=5):
+            return True
+    except OSError:
+        return False
+
+
+def mqtt_client(name: str):
+    try:
+        import paho.mqtt.client as mqtt
+    except ImportError:
+        raise Skip("paho-mqtt not installed (pip install paho-mqtt)")
+    client = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2,
+        client_id=f"agrisense-test-{name}-{uuid.uuid4().hex[:6]}",
+        protocol=mqtt.MQTTv311,
+    )
+    connected = threading.Event()
+    client.on_connect = lambda *_a, **_k: connected.set()
+    client.connect(BROKER, BROKER_PORT, keepalive=60)
+    client.loop_start()
+    if not connected.wait(10):
+        client.loop_stop()
+        raise AssertionError(f"MQTT handshake with {BROKER}:{BROKER_PORT} timed out")
+    return client
+
+
+# --------------------------------------------------------------------------- stages
+
+def stage_contract(_args) -> str:
+    """Key names must match across firmware parser, firmware telemetry and emulator."""
+    sensor_c = (ROOT / "main" / "sensor_acq.c").read_text(encoding="utf-8")
+    net_c = (ROOT / "main" / "net_mqtt.c").read_text(encoding="utf-8")
+    parsed = set(re.findall(r'update_\w+\(root,\s*"(\w+)"', sensor_c)) | {"state"}
+    published = set(re.findall(r'add_(?:number|bool)\(root,\s*"(\w+)"', net_c)) | {"state"}
+
+    emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
+    emitted = set(emu.DEFAULT_METRICS)
+
+    check(emitted == parsed,
+          f"emulator keys {sorted(emitted ^ parsed)} not matched by firmware parser")
+    check(parsed <= published,
+          f"firmware parses but never publishes: {sorted(parsed - published)}")
+    check("pump" in published, "firmware telemetry has no 'pump' field")
+
+    for f in ("normal", "rain", "flood", "fire"):
+        check(f'"{f}"' in sensor_c, f"firmware does not accept state '{f}'")
+    check(STATUS_TOPIC in net_c and CMD_TOPIC in net_c, "firmware MQTT topics changed")
+    for path in (WEB / ".env.example",
+                 ANDROID / "app/src/main/java/com/example/smartdev/data/MqttConfig.kt",
+                 TOOLS / "esp32_mqtt_dashboard_simulator.py"):
+        check(STATUS_TOPIC in path.read_text(encoding="utf-8"),
+              f"{path.relative_to(ROOT)} does not use topic {STATUS_TOPIC}")
+    return f"{len(published)} telemetry keys, topics consistent"
+
+
+def stage_emulator(_args) -> str:
+    emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
+    base = emu.DEFAULT_METRICS.copy()
+
+    m = emu.parse_metrics('{"temp": 30.5, "state": "fire", "fire": true}', base)
+    check(m["temp"] == 30.5 and m["state"] == "fire" and m["fire"] is True, "partial JSON")
+    check(m["hum"] == base["hum"], "omitted fields must keep previous values")
+    check(emu.parse_metrics("21 60", base)["hum"] == 60.0, "'<temp> <hum>' form")
+
+    for bad in ('{"bogus": 1}', '{"temp": "hot"}', '{"soil_hum": 4.2}',
+                '{"rain": 1}', '{"state": "storm"}', '{}', "1 2 3"):
+        try:
+            emu.parse_metrics(bad, base)
+        except (ValueError, json.JSONDecodeError):
+            continue
+        raise AssertionError(f"accepted invalid input {bad!r}")
+
+    started = time.monotonic()
+    for _ in range(200):
+        g = emu.generate_metrics(started, 18.0, 35.0)
+        check(18.0 <= g["temp"] <= 35.0, "generated temp out of range")
+
+    # The firmware drops serial lines >= 511 bytes (serial_line[512]).
+    line = json.dumps({**base, "uptime": 4_294_967_295}, separators=(",", ":"))
+    check(len(line) + 1 < 512, f"emulator line is {len(line)} bytes, firmware max is 510")
+    return f"parser ok, longest line {len(line)} B"
+
+
+def stage_simulator(_args) -> str:
+    try:
+        sim = load_module("dash_sim", TOOLS / "esp32_mqtt_dashboard_simulator.py")
+    except ImportError as e:
+        raise Skip(f"{e} (pip install paho-mqtt)")
+    for s in STATES:
+        p = sim.state_payload(s, 10)
+        check(p["state"] == s, f"{s}: state field")
+        for flag in ("rain", "flood", "fire"):
+            check(p[flag] == (flag == s), f"{s}: flag {flag}={p[flag]}")
+    return "4 states"
+
+
+def run_node_normalize(payloads: list[dict]) -> list[dict]:
+    node = shutil.which("node")
+    if not node:
+        raise Skip("node not found")
+    if not (WEB / "node_modules").is_dir():
+        raise Skip("run 'npm install' in webdashboard/ first")
+    script = (
+        "const {normalize}=require('./server.js');"
+        "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{"
+        "process.stdout.write(JSON.stringify(JSON.parse(d).map(p=>normalize(p))));});"
+    )
+    out = subprocess.run([node, "-e", script], cwd=WEB, input=json.dumps(payloads),
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    check(out.returncode == 0, f"node failed: {out.stderr.strip()}")
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def stage_web(_args) -> str:
+    try:
+        sim = load_module("dash_sim", TOOLS / "esp32_mqtt_dashboard_simulator.py")
+        payloads = [sim.state_payload(s, 5) for s in STATES]
+    except ImportError:
+        payloads = [{"state": s, s: s != "normal"} for s in STATES]
+    emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
+    firmware_like = {**emu.DEFAULT_METRICS, "pump": True}
+    derived = [{"smoke_ppm": 150}, {"water_level": 85}, {"rain_mm": 0.5}, {"temp": 20}]
+
+    res = run_node_normalize(payloads + [firmware_like] + derived)
+    for s, r in zip(STATES, res):
+        check(r["state"] == s.capitalize(), f"{s}: web state = {r['state']}")
+    fw = res[4]
+    check(fw["airTemperature"] == 24.5 and fw["soilHumidity"] == 42, "firmware fields")
+    check(fw["pumpOn"] is True, "pump field not mapped to pumpOn")
+    check([r["state"] for r in res[5:]] == ["Fire", "Flood", "Rain", "Normal"],
+          "state derived from sensor values")
+    return f"{len(res)} payloads normalized"
+
+
+def stage_partitions(_args) -> str:
+    defaults = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
+    check("CONFIG_PARTITION_TABLE_CUSTOM=y" in defaults,
+          "sdkconfig.defaults does not enable partitions.csv")
+    check("CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y" in defaults, "flash size not 16MB")
+    rows = [
+        [c.strip() for c in line.split(",")]
+        for line in (ROOT / "partitions.csv").read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    end = 0
+    names = {}
+    for r in rows:
+        off, size = int(r[3], 0), int(r[4], 0)
+        check(off >= end, f"partition {r[0]} overlaps the previous one")
+        end = off + size
+        names[r[0]] = r
+    check(end <= 16 * 1024 * 1024, f"partitions end at {end:#x}, beyond 16MB")
+    check("storage" in names and names["storage"][2] == "spiffs",
+          "no 'storage' spiffs partition")
+    fs_c = (ROOT / "main" / "flash_storage.c").read_text(encoding="utf-8")
+    check('"storage"' in fs_c, "flash_storage.c partition label mismatch")
+    return f"storage = {int(names['storage'][4], 0) // 1024} KB"
+
+
+def stage_model(_args) -> str:
+    try:
+        import numpy as np
+        import onnxruntime as ort
+        from PIL import Image
+    except ImportError as e:
+        raise Skip(f"{e.name} missing (pip install onnxruntime numpy pillow)")
+    classes = ["fire", "flood", "normal", "rain"]
+    sess = ort.InferenceSession(str(MODEL_DIR / "farm_cls.onnx"))
+    name = sess.get_inputs()[0].name
+
+    def predict(path: Path) -> str:
+        im = Image.open(path).convert("RGB").resize((96, 96))
+        x = (np.asarray(im, np.float32) / 255.0).transpose(2, 0, 1)[None]
+        return classes[int(np.argmax(sess.run(None, {name: x})[0][0]))]
+
+    val = [(p, p.parent.name) for p in sorted((MODEL_DIR / "dataset" / "val").glob("*/*.jpg"))]
+    check(val, "dataset/val is empty")
+    correct = sum(predict(p) == label for p, label in val)
+    acc = correct / len(val)
+    check(acc >= 0.9, f"val accuracy {acc:.0%} < 90%")
+
+    fw_imgs = MODEL_DIR / "esp32_farm_cls" / "main" / "test_images"
+    for c in classes:
+        got = predict(fw_imgs / f"{c}.jpg")
+        check(got == c, f"firmware test image {c}.jpg predicted as {got}")
+    return f"val {correct}/{len(val)} ({acc:.0%}), firmware test images ok"
+
+
+def stage_android(_args) -> str:
+    if not (shutil.which("java") or os.getenv("JAVA_HOME")):
+        raise Skip("Java/JAVA_HOME not found (install JDK 17+ or Android Studio)")
+    gradlew = ANDROID / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    out = subprocess.run([str(gradlew), "testDebugUnitTest", "--console=plain"],
+                         cwd=ANDROID, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
+    check(out.returncode == 0, "gradle unit tests failed:\n" + out.stdout[-3000:] + out.stderr[-2000:])
+    return "StatusNormalizerTest passed"
+
+
+def stage_firmware(_args) -> str:
+    idf = shutil.which("idf.py") or shutil.which("idf.py.exe")
+    if not os.getenv("IDF_PATH") or not idf:
+        raise Skip("ESP-IDF not exported (run export.ps1 / export.sh first)")
+    cmd = [idf, "set-target", "esp32s3"] if not (ROOT / "sdkconfig").exists() else None
+    if cmd:
+        subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True, timeout=600)
+    out = subprocess.run([idf, "build"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
+    check(out.returncode == 0, "idf.py build failed:\n" + out.stdout[-4000:])
+    return "build ok"
+
+
+def stage_e2e(args) -> str:
+    if args.offline:
+        raise Skip("--offline")
+    if not broker_reachable():
+        raise Skip(f"{BROKER}:{BROKER_PORT} unreachable")
+    node = shutil.which("node")
+    if not node or not (WEB / "node_modules").is_dir():
+        raise Skip("node / webdashboard node_modules missing")
+    sim = load_module("dash_sim", TOOLS / "esp32_mqtt_dashboard_simulator.py")
+
+    topic = f"agrisense-test-{uuid.uuid4().hex[:10]}/device/status"  # never hits real dashboards
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        http_port = s.getsockname()[1]
+    env = {**os.environ, "PORT": str(http_port), "MQTT_TELEMETRY_TOPIC": topic,
+           "MQTT_HOST": BROKER, "MQTT_PORT": str(BROKER_PORT)}
+    server = subprocess.Popen([node, "server.js"], cwd=WEB, env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f"http://127.0.0.1:{http_port}"
+
+    def api(path: str) -> dict:
+        with urllib.request.urlopen(base + path, timeout=3) as r:
+            return json.loads(r.read())
+
+    client = None
+    try:
+        deadline = time.time() + 20
+        while True:
+            try:
+                if api("/api/health")["mqttConnected"]:
+                    break
+            except OSError:
+                pass
+            check(server.poll() is None, "web server exited early")
+            check(time.time() < deadline, "web server never connected to MQTT")
+            time.sleep(0.5)
+        time.sleep(1)  # let the SUBACK land
+
+        client = mqtt_client("e2e")
+        for i, state in enumerate(STATES):
+            payload = sim.state_payload(state, 1000 + i)
+            client.publish(topic, json.dumps(payload), qos=1).wait_for_publish(5)
+            deadline = time.time() + 10
+            while True:
+                st = api("/api/status")["status"]
+                if st["uptime"] == 1000 + i:
+                    break
+                check(time.time() < deadline, f"{state}: telemetry never reached the web server")
+                time.sleep(0.3)
+            check(st["state"] == state.capitalize(), f"{state}: dashboard shows {st['state']}")
+            check(state == "normal" or st[state] is True, f"{state}: alert flag not set")
+        hist = api("/api/status")["history"]
+        check(len(hist) == len(STATES), f"history has {len(hist)} rows, expected {len(STATES)}")
+        return f"4 states round-tripped via {BROKER}"
+    finally:
+        if client:
+            client.loop_stop()
+            client.disconnect()
+        server.terminate()
+        try:
+            server.wait(5)
+        except subprocess.TimeoutExpired:
+            server.kill()
+
+
+def stage_hil(args) -> str:
+    if not args.port:
+        raise Skip("pass --port <COMx|/dev/ttyUSBx> with a flashed ESP32-S3 attached")
+    if args.offline:
+        raise Skip("--offline")
+    try:
+        import serial
+    except ImportError:
+        raise Skip("pyserial not installed (pip install pyserial)")
+    emu = load_module("pc_sensor_emulator", TOOLS / "pc_sensor_emulator.py")
+
+    telemetry: list[dict] = []
+    lock = threading.Condition()
+
+    def on_message(_c, _u, msg):
+        try:
+            data = json.loads(msg.payload)
+        except ValueError:
+            return
+        with lock:
+            telemetry.append(data)
+            lock.notify_all()
+
+    client = mqtt_client("hil")
+    client.on_message = on_message
+    client.subscribe(STATUS_TOPIC, qos=1)
+
+    logs: list[str] = []
+    stop = threading.Event()
+    ser = serial.Serial()
+    ser.port, ser.baudrate, ser.timeout = args.port, args.baud, 0.2
+    ser.dtr = ser.rts = False  # do not hold the board in reset / boot mode
+    ser.open()
+
+    def reader():
+        while not stop.is_set():
+            try:
+                line = ser.readline().decode(errors="ignore").strip()
+            except serial.SerialException:
+                return
+            if line:
+                logs.append(line)
+                if args.verbose:
+                    print(f"      [ESP32] {line}")
+
+    def wait_for(pred, timeout, what):
+        deadline = time.time() + timeout
+        with lock:
+            start = len(telemetry)
+            while True:
+                for t in telemetry[start:]:
+                    if pred(t):
+                        return t
+                start = len(telemetry)
+                left = deadline - time.time()
+                if left <= 0:
+                    last = telemetry[-1] if telemetry else None
+                    raise AssertionError(f"{what}: no matching telemetry in {timeout}s (last: {last})")
+                lock.wait(left)
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        # Reset via EN (RTS) so the boot log, including the SPIFFS mount, is captured.
+        ser.rts = True
+        time.sleep(0.15)
+        ser.rts = False
+        wait_for(lambda _t: True, 60, "boot + Wi-Fi + MQTT")
+        boot = "\n".join(logs)
+        if logs:
+            check("SPIFFS mount failed" not in boot, "SPIFFS mount failed at boot")
+            spiffs = "SPIFFS mounted" in boot
+        else:
+            spiffs = None  # console not on this port; nothing to check
+
+        def send(metrics):
+            ser.write((json.dumps(metrics, separators=(",", ":")) + "\n").encode())
+
+        for i, state in enumerate(STATES):
+            m = {**emu.DEFAULT_METRICS, "rain": state == "rain", "flood": state == "flood",
+                 "fire": state == "fire", "state": state, "temp": round(20.3 + i, 1),
+                 "uptime": 5000 + i}
+            send(m)
+            got = wait_for(lambda x, m=m: x.get("uptime") == m["uptime"], 20, f"serial->{state}")
+            check(got.get("state") == state, f"{state}: ESP32 published state {got.get('state')}")
+            check(abs(got.get("temp", -99) - m["temp"]) < 0.05, f"{state}: temp {got.get('temp')}")
+            check(state == "normal" or got.get(state) is True, f"{state}: flag missing")
+
+        for cmd, expect in (("PUMP_ON", True), ("PUMP_OFF", False)):
+            client.publish(CMD_TOPIC, cmd, qos=1).wait_for_publish(5)
+            got = wait_for(lambda x: "pump" in x and x["pump"] is expect, 20, cmd)
+            check(got["pump"] is expect, cmd)
+
+        send({**emu.DEFAULT_METRICS, "uptime": 6000})
+        note = {True: "SPIFFS mounted", False: "SPIFFS log not seen", None: "no console logs"}[spiffs]
+        return f"4 serial states + pump commands ok, {note}"
+    finally:
+        stop.set()
+        ser.close()
+        client.loop_stop()
+        client.disconnect()
+
+
+STAGES = {
+    "contract": stage_contract,
+    "emulator": stage_emulator,
+    "simulator": stage_simulator,
+    "web": stage_web,
+    "partitions": stage_partitions,
+    "model": stage_model,
+    "android": stage_android,
+    "firmware": stage_firmware,
+    "e2e": stage_e2e,
+    "hil": stage_hil,
+}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", help="comma-separated stages: " + ",".join(STAGES))
+    ap.add_argument("--offline", action="store_true", help="skip stages that need the MQTT broker")
+    ap.add_argument("--port", help="ESP32 serial port for the hardware-in-the-loop stage")
+    ap.add_argument("--baud", type=int, default=115200)
+    ap.add_argument("-v", "--verbose", action="store_true", help="show tracebacks and ESP32 logs")
+    args = ap.parse_args()
+
+    selected = args.only.split(",") if args.only else list(STAGES)
+    unknown = [s for s in selected if s not in STAGES]
+    if unknown:
+        ap.error(f"unknown stage(s): {', '.join(unknown)}")
+
+    results = []
+    for name in selected:
+        t0 = time.time()
+        try:
+            detail, status = STAGES[name](args), "PASS"
+        except Skip as e:
+            detail, status = str(e), "SKIP"
+        except Exception as e:  # noqa: BLE001 - report every failure, keep going
+            detail, status = f"{type(e).__name__}: {e}", "FAIL"
+            if args.verbose:
+                traceback.print_exc()
+        results.append(status)
+        print(f"[ {status} ] {name:<10} {detail}  ({time.time() - t0:.1f}s)")
+
+    p, f, s = (results.count(x) for x in ("PASS", "FAIL", "SKIP"))
+    print(f"\n{p} passed, {f} failed, {s} skipped")
+    return 1 if f else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

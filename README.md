@@ -86,3 +86,29 @@ scripts and a standalone ESP-IDF test project live in
 [smart_farm_yolo_esp32s3/](smart_farm_yolo_esp32s3/README.md). For training a
 custom YOLO11n detector on your own photos, see
 [TRAIN_CUSTOM_YOLO11N.md](smart_farm_yolo_esp32s3/TRAIN_CUSTOM_YOLO11N.md).
+
+## Testing everything
+
+`tools/test_all.py` runs every check in one go and prints PASS / FAIL / SKIP
+per stage (exit code 1 if anything fails):
+
+```sh
+pip install paho-mqtt pyserial onnxruntime numpy pillow
+(cd webdashboard && npm install)
+python tools/test_all.py                # all stages that can run on this PC
+python tools/test_all.py --offline      # no MQTT broker needed
+python tools/test_all.py --port COM5    # + hardware-in-the-loop on a flashed ESP32-S3
+python tools/test_all.py --only web,e2e # selected stages
+```
+
+| Stage | What it checks |
+|---|---|
+| `contract` | JSON keys and MQTT topics match across firmware, emulator, web and Android |
+| `emulator` / `simulator` | the two Python simulators produce valid payloads for every state |
+| `web` | `webdashboard/server.js` `normalize()` on every simulated payload |
+| `partitions` | `partitions.csv` + `sdkconfig.defaults` give the app its SPIFFS `storage` |
+| `model` | `farm_cls.onnx` accuracy on `dataset/val` and the firmware test images |
+| `android` | Gradle unit tests (skipped without Java) |
+| `firmware` | `idf.py build` (skipped unless ESP-IDF is exported) |
+| `e2e` | simulator → `broker.emqx.io` → web server → `/api/status`, on a private random topic |
+| `hil` | PC serial emulator → ESP32 → MQTT telemetry for all 4 states, `PUMP_ON`/`PUMP_OFF`, SPIFFS mount at boot |
