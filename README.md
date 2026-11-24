@@ -78,3 +78,11 @@ their previous values, and calculates uptime. The `<temp> <hum>` input format
 is also supported in manual mode.
 
 Web dashboard: see [RUN_DASHBOARD_FROM_GITHUB.md](RUN_DASHBOARD_FROM_GITHUB.md) · MQTT protocol: [communication.md](communication.md)
+
+## Edge-AI model (farm-state classifier)
+
+The trained `fire / flood / normal / rain` classifier, its dataset, training
+scripts and a standalone ESP-IDF test project live in
+[smart_farm_yolo_esp32s3/](smart_farm_yolo_esp32s3/README.md). For training a
+custom YOLO11n detector on your own photos, see
+[TRAIN_CUSTOM_YOLO11N.md](smart_farm_yolo_esp32s3/TRAIN_CUSTOM_YOLO11N.md).
