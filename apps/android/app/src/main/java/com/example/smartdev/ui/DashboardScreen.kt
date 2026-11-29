@@ -118,16 +118,33 @@ private val Metrics = listOf(
 @Composable
 fun DashboardScreen(viewModel: DashboardViewModel) {
     val data by viewModel.data.collectAsStateWithLifecycle()
+    val voiceFeedback by viewModel.voiceFeedback.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // Android's "Remove animations" setting plays the role of prefers-reduced-motion.
     val animationsEnabled = remember {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
     }
-    DashboardContent(data, animationsEnabled)
+    DashboardContent(
+        data, animationsEnabled,
+        voicePanel = { accent, line ->
+            VoiceControlPanel(
+                feedback = voiceFeedback,
+                connected = data.connection == ConnectionState.Connected,
+                accent = accent,
+                line = line,
+                onSpeechResults = viewModel::onSpeechResults,
+                onSpeechUnavailable = viewModel::onSpeechUnavailable,
+            )
+        },
+    )
 }
 
 @Composable
-fun DashboardContent(data: DashboardData, animationsEnabled: Boolean) {
+fun DashboardContent(
+    data: DashboardData,
+    animationsEnabled: Boolean,
+    voicePanel: (@Composable (accent: Color, line: Color) -> Unit)? = null,
+) {
     val state = data.status.state
     val palette = paletteFor(state)
     val background by animateColorAsState(palette.background, tween(1000), label = "bg")
@@ -167,6 +184,10 @@ fun DashboardContent(data: DashboardData, animationsEnabled: Boolean) {
                 Spacer(Modifier.height(24.dp))
                 StatusBanner(data.status, wide, animationsEnabled)
                 Spacer(Modifier.height(18.dp))
+                if (voicePanel != null) {
+                    voicePanel(accent, line)
+                    Spacer(Modifier.height(18.dp))
+                }
                 MetricsGrid(data.status, columns, wide, animated, state, animationsEnabled)
                 Spacer(Modifier.height(18.dp))
                 HistoryPanel(data, animated)

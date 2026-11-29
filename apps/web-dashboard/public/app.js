@@ -155,13 +155,104 @@ function renderStatus(status, mqttConnected) {
   drawChart();
 }
 
+// ---------- Commands ----------
+const commandLog = document.getElementById("commandLog");
+let mqttOnline = false;
+
+function logLine(kind, text) {
+  commandLog.querySelector(".empty")?.remove();
+  const item = document.createElement("li");
+  item.className = kind;
+  const time = document.createElement("time");
+  time.textContent = new Date().toLocaleTimeString();
+  const tag = document.createElement("span");
+  tag.className = "tag";
+  tag.textContent = { sent: "Sent", reply: "Reply", ai: "AI", error: "Error" }[kind] || kind;
+  const msg = document.createElement("span");
+  msg.className = "msg";
+  msg.textContent = text;
+  item.append(time, tag, msg);
+  commandLog.prepend(item);
+  while (commandLog.children.length > 30) commandLog.lastElementChild.remove();
+}
+
+async function sendCommand(command, button) {
+  if (button) button.disabled = true;
+  try {
+    const response = await fetch("/api/command", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    logLine("sent", result.command);
+    return true;
+  } catch (error) {
+    logLine("error", `${command}: ${error.message}`);
+    return false;
+  } finally {
+    if (button) button.disabled = !mqttOnline;
+  }
+}
+
+function describeDeviceMessage({ kind, payload }) {
+  try {
+    const data = JSON.parse(payload);
+    if (kind === "ai" && data.class) {
+      const score = Number.isFinite(data.score) ? ` ${(data.score <= 1 ? data.score * 100 : data.score).toFixed(0)}%` : "";
+      const ms = data.ms !== undefined ? ` in ${data.ms} ms` : "";
+      const order = data.executed_order ? ` -> ${data.executed_order}` : "";
+      return `${data.class}${score}${ms}${order}`;
+    }
+    return JSON.stringify(data);
+  } catch {
+    return payload;
+  }
+}
+
+document.querySelectorAll(".cmd-btn[data-command]").forEach((button) => {
+  button.addEventListener("click", () => sendCommand(button.dataset.command, button));
+});
+
+document.getElementById("thresholdForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const value = Number(document.getElementById("soilMin").value);
+  if (!Number.isInteger(value) || value < 0 || value > 100) {
+    logLine("error", "Soil threshold must be a whole number from 0 to 100");
+    return;
+  }
+  sendCommand(`CFG:{"soil_min":${value}}`, event.submitter);
+});
+
+document.getElementById("customForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.getElementById("customCommand");
+  if (!input.value.trim()) return;
+  if (await sendCommand(input.value, event.submitter)) input.value = "";
+});
+
+function setCommandsEnabled(enabled) {
+  mqttOnline = enabled === true;
+  document.querySelectorAll(".commands button").forEach((button) => {
+    button.disabled = !mqttOnline;
+    button.title = mqttOnline ? "" : "MQTT broker not connected";
+  });
+}
+
 const eventSource = new EventSource("/api/events");
 eventSource.onmessage = (event) => {
   const data = JSON.parse(event.data);
+  if (data.deviceMessage) {
+    logLine(data.deviceMessage.kind, describeDeviceMessage(data.deviceMessage));
+    return;
+  }
   if (data.history) history = data.history;
   renderStatus(data.status, data.mqttConnected);
+  setCommandsEnabled(data.mqttConnected);
 };
 eventSource.onerror = () => {
+  setCommandsEnabled(false);
   elements.connectionDot.className = "dot offline";
   elements.connectionText.textContent = "Dashboard connection lost";
 };
@@ -172,4 +263,5 @@ fetch("/api/status")
   .then((data) => {
     history = data.history || [];
     renderStatus(data.status, data.mqttConnected);
+    setCommandsEnabled(data.mqttConnected);
   });

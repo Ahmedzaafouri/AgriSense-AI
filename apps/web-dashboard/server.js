@@ -9,6 +9,9 @@ app.use(express.static(path.join(__dirname, "public")));
 
 const port = Number(process.env.PORT || 3000);
 const telemetryTopic = process.env.MQTT_TELEMETRY_TOPIC || "elbahi-sd7x9/device/status";
+const commandTopic = process.env.MQTT_COMMAND_TOPIC || "elbahi-sd7x9/device/cmd";
+const replyTopic = process.env.MQTT_REPLY_TOPIC || "elbahi-sd7x9/device/reply";
+const aiTopic = process.env.MQTT_AI_TOPIC || "elbahi-sd7x9/ai/result";
 
 const initialStatus = {
   airTemperature: null,
@@ -111,6 +114,54 @@ function normalize(payload) {
   return normalized;
 }
 
+// Commands understood by firmware/main/net_mqtt.c handle_command().
+const SIMPLE_COMMANDS = new Set([
+  "LED_ON", "LED_OFF", "PUMP_ON", "PUMP_OFF", "AUTO",
+  "TELEMETRY", "STORAGE_INFO", "IMAGES", "CFG?",
+]);
+const CFG_LIMITS = { soil_min: [0, 100], temp_max: [-20, 80], period: [1, 3600] };
+
+/** Returns the command to publish, or throws an Error with a user-facing message. */
+function validateCommand(raw) {
+  if (typeof raw !== "string") throw new Error("command must be a string");
+  const command = raw.trim();
+  if (!command) throw new Error("command is empty");
+  if (command.length > 200) throw new Error("command is too long");
+  const upper = command.toUpperCase();
+  if (SIMPLE_COMMANDS.has(upper)) return upper;
+
+  let match = command.match(/^(AI|DELETE_IMG):([A-Za-z0-9_.-]{1,40}\.jpg)$/i);
+  if (match) return `${match[1].toUpperCase()}:${match[2]}`;
+
+  match = command.match(/^HISTORY:(\d{1,2})$/i);
+  if (match) {
+    const n = Number(match[1]);
+    if (n < 1 || n > 50) throw new Error("HISTORY count must be 1-50");
+    return `HISTORY:${n}`;
+  }
+
+  if (/^CFG:/i.test(command)) {
+    let cfg;
+    try {
+      cfg = JSON.parse(command.slice(4));
+    } catch {
+      throw new Error("CFG: expects JSON, e.g. CFG:{\"soil_min\":40}");
+    }
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg) || !Object.keys(cfg).length) {
+      throw new Error("CFG: expects a JSON object");
+    }
+    for (const [key, value] of Object.entries(cfg)) {
+      const limits = CFG_LIMITS[key];
+      if (!limits) throw new Error(`unknown setting "${key}" (soil_min, temp_max, period)`);
+      if (typeof value !== "number" || value < limits[0] || value > limits[1]) {
+        throw new Error(`${key} must be a number between ${limits[0]} and ${limits[1]}`);
+      }
+    }
+    return `CFG:${JSON.stringify(cfg)}`;
+  }
+  throw new Error(`unknown command "${command}"`);
+}
+
 function publishEvent(event) {
   const line = `data: ${JSON.stringify(event)}\n\n`;
   for (const subscriber of subscribers) subscriber.write(line);
@@ -129,6 +180,23 @@ app.get("/api/events", (req, res) => {
   res.write(`data: ${JSON.stringify({ mqttConnected: mqttClient?.connected === true, status })}\n\n`);
   subscribers.add(res);
   req.on("close", () => subscribers.delete(res));
+});
+
+app.post("/api/command", (req, res) => {
+  let command;
+  try {
+    command = validateCommand(req.body?.command);
+  } catch (error) {
+    return res.status(400).json({ ok: false, error: error.message });
+  }
+  if (mqttClient?.connected !== true) {
+    return res.status(503).json({ ok: false, error: "MQTT broker not connected" });
+  }
+  mqttClient.publish(commandTopic, command, { qos: 1 }, (error) => {
+    if (error) return res.status(502).json({ ok: false, error: error.message });
+    console.log(`Sent command ${command} on ${commandTopic}`);
+    res.json({ ok: true, command, topic: commandTopic });
+  });
 });
 
 app.get("/api/health", (_req, res) => {
@@ -151,14 +219,25 @@ function start() {
   mqttClient = mqtt.connect(`${protocol}://${host}:${mqttPort}`, mqttOptions);
 
   mqttClient.on("connect", () => {
-    mqttClient.subscribe(telemetryTopic, { qos: 1 }, (error) => {
+    mqttClient.subscribe([telemetryTopic, replyTopic, aiTopic], { qos: 1 }, (error) => {
       if (error) console.error("MQTT subscription failed:", error.message);
     });
     publishEvent({ mqttConnected: true, status });
-    console.log(`Connected to MQTT and subscribed to ${telemetryTopic}`);
+    console.log(`Connected to MQTT and subscribed to ${telemetryTopic}, ${replyTopic}, ${aiTopic}`);
   });
 
-  mqttClient.on("message", (_topic, message) => {
+  mqttClient.on("message", (topic, message) => {
+    if (topic === replyTopic || topic === aiTopic) {
+      publishEvent({
+        deviceMessage: {
+          kind: topic === aiTopic ? "ai" : "reply",
+          payload: message.toString().slice(0, 2000),
+          at: new Date().toISOString(),
+        },
+      });
+      return;
+    }
+    if (topic !== telemetryTopic) return;
     try {
       const payload = JSON.parse(message.toString());
       status = normalize(payload);
@@ -181,4 +260,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { normalize, determineState, app, start };
+module.exports = { normalize, determineState, validateCommand, app, start };

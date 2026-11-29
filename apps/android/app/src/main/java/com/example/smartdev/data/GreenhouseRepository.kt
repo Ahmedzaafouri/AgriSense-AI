@@ -42,6 +42,10 @@ class GreenhouseRepository(private val scope: CoroutineScope) {
 
     private var job: Job? = null
 
+    /** Client of the current session, used to publish commands (null while disconnected). */
+    @Volatile
+    private var activeClient: MqttClient? = null
+
     fun start() {
         if (job?.isActive == true) return
         job = scope.launch(Dispatchers.IO) {
@@ -51,6 +55,18 @@ class GreenhouseRepository(private val scope: CoroutineScope) {
                 delay(MqttConfig.RECONNECT_DELAY_MS)
             }
         }
+    }
+
+    /**
+     * Publishes one text command (PUMP_ON, LED_OFF, AUTO, ...) on the ESP32 command
+     * topic with QoS 1. Returns false when not connected or the publish fails.
+     */
+    suspend fun publishCommand(command: String): Boolean = withContext(Dispatchers.IO) {
+        val client = activeClient
+        if (client == null || !client.isConnected) return@withContext false
+        runCatching {
+            client.publish(MqttConfig.COMMAND_TOPIC, MqttMessage(command.toByteArray(Charsets.UTF_8)).apply { qos = MqttConfig.QOS })
+        }.onFailure { Log.e(TAG, "Publishing '$command' failed", it) }.isSuccess
     }
 
     fun stop() {
@@ -90,6 +106,7 @@ class GreenhouseRepository(private val scope: CoroutineScope) {
             client.connect(options)
             client.subscribe(MqttConfig.TELEMETRY_TOPIC, MqttConfig.QOS)
             Log.i(TAG, "Connected to MQTT and subscribed to ${MqttConfig.TELEMETRY_TOPIC}")
+            activeClient = client
             _data.update { it.copy(connection = ConnectionState.Connected) }
 
             lost.await()
@@ -101,6 +118,7 @@ class GreenhouseRepository(private val scope: CoroutineScope) {
             }
         } finally {
             withContext(NonCancellable) {
+                activeClient = null
                 runCatching { if (client.isConnected) client.disconnectForcibly(500, 500) }
                 runCatching { client.close(true) }
             }

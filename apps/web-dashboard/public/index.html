@@ -93,6 +93,79 @@
     </section>
 
     <section class="lower-grid">
+      <article class="panel commands" aria-labelledby="commandsTitle">
+        <div class="panel-heading">
+          <div>
+            <p>Remote control</p>
+            <h3 id="commandsTitle">Send a command to the ESP32</h3>
+          </div>
+          <span>topic elbahi-sd7x9/device/cmd</span>
+        </div>
+
+        <div class="command-groups">
+          <div class="command-group">
+            <h4>Irrigation pump</h4>
+            <div class="btn-row">
+              <button type="button" class="cmd-btn" data-command="PUMP_ON">Pump on</button>
+              <button type="button" class="cmd-btn ghost" data-command="PUMP_OFF">Pump off</button>
+            </div>
+          </div>
+          <div class="command-group">
+            <h4>LED</h4>
+            <div class="btn-row">
+              <button type="button" class="cmd-btn" data-command="LED_ON">LED on</button>
+              <button type="button" class="cmd-btn ghost" data-command="LED_OFF">LED off</button>
+            </div>
+          </div>
+          <div class="command-group">
+            <h4>Mode</h4>
+            <div class="btn-row">
+              <button type="button" class="cmd-btn" data-command="AUTO">Automatic</button>
+              <button type="button" class="cmd-btn ghost" data-command="TELEMETRY">Refresh data</button>
+            </div>
+          </div>
+          <div class="command-group">
+            <h4>AI image analysis</h4>
+            <div class="btn-row">
+              <button type="button" class="cmd-btn ghost" data-command="AI:normal.jpg">Normal</button>
+              <button type="button" class="cmd-btn ghost" data-command="AI:rain.jpg">Rain</button>
+              <button type="button" class="cmd-btn ghost" data-command="AI:flood.jpg">Flood</button>
+              <button type="button" class="cmd-btn ghost" data-command="AI:fire.jpg">Fire</button>
+            </div>
+          </div>
+          <div class="command-group">
+            <h4>Storage &amp; config</h4>
+            <div class="btn-row">
+              <button type="button" class="cmd-btn ghost" data-command="STORAGE_INFO">Storage info</button>
+              <button type="button" class="cmd-btn ghost" data-command="IMAGES">Images</button>
+              <button type="button" class="cmd-btn ghost" data-command="HISTORY:10">History (10)</button>
+              <button type="button" class="cmd-btn ghost" data-command="CFG?">Read config</button>
+            </div>
+          </div>
+          <form class="command-group" id="thresholdForm">
+            <h4><label for="soilMin">Soil moisture threshold</label></h4>
+            <div class="btn-row">
+              <input id="soilMin" type="number" min="0" max="100" step="1" value="40" inputmode="numeric">
+              <span class="unit">%</span>
+              <button type="submit" class="cmd-btn">Set</button>
+            </div>
+          </form>
+        </div>
+
+        <form class="custom-command" id="customForm">
+          <label for="customCommand">Custom command</label>
+          <div class="btn-row">
+            <input id="customCommand" type="text" autocomplete="off" spellcheck="false" maxlength="200"
+                   placeholder='e.g. PUMP_ON, AI:fire.jpg, CFG:{"temp_max":33}'>
+            <button type="submit" class="cmd-btn">Send</button>
+          </div>
+        </form>
+
+        <ol class="command-log" id="commandLog" aria-live="polite">
+          <li class="empty">No commands sent yet.</li>
+        </ol>
+      </article>
+
       <article class="panel">
         <div class="panel-heading">
           <div>
