@@ -293,7 +293,7 @@ def stage_android(_args) -> str:
     out = subprocess.run([str(gradlew), "testDebugUnitTest", "--console=plain"],
                          cwd=ANDROID, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
     check(out.returncode == 0, "gradle unit tests failed:\n" + out.stdout[-3000:] + out.stderr[-2000:])
-    return "StatusNormalizerTest passed"
+    return "StatusNormalizerTest + VoiceCommandParserTest passed"
 
 
 def idf_command(*idf_args: str) -> tuple[list[str], dict]:

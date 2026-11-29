@@ -16,6 +16,7 @@ __pycache__/
 apps/web-dashboard/node_modules/
 apps/web-dashboard/.env
 
+
 # Android
 .gradle/
 .idea/

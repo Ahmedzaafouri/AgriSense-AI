@@ -68,7 +68,7 @@ void actuators_init(void);
 void actuators_set_pump(bool on);
 void actuators_set_rgb(uint8_t r, uint8_t g, uint8_t b);
 
-// Member 3 (Wi-Fi, MQTT, HTTP & Alexa)
+// Member 3 (Wi-Fi, MQTT & HTTP)
 void net_init_all(void);
 void net_publish_telemetry(void);
 void net_publish_msg(const char *topic, const char *payload);

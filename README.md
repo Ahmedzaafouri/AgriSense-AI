@@ -40,7 +40,8 @@ to the web dashboard and the Android app.
 | Storage | NVS for configuration, 10 MB SPIFFS for `history.csv` and images, power-cut tolerant |
 | Connectivity | Wi-Fi STA, MQTT 3.1.1 telemetry, commands, replies and image upload |
 | Power | Dynamic frequency scaling 80–240 MHz, deep sleep on critical battery |
-| Clients | Node.js web dashboard, Android app (Jetpack Compose) |
+| Clients | Node.js web dashboard (live data + command panel), Android app (Jetpack Compose) with voice commands |
+| Voice | Microphone button in the Android app (fr-FR / en-US speech recognition) sent over MQTT: pump, LED, auto mode, sensors, AI, thresholds |
 | Verification | `test_all.py` (10 stages incl. hardware-in-the-loop) and a web test console |
 
 ## Architecture
@@ -60,7 +61,7 @@ to the web dashboard and the Android app.
                                      broker.emqx.io:1883  (elbahi-sd7x9/#)
                                        │            │              │
                               Web dashboard    Android app    Test console
-                              (apps/web-…)     (apps/android) (tools/test-console)
+                              (apps/web-…)     (apps/android) (tools/test-…)
 ```
 
 The ML pipeline (`ml/`) trains the classifier on a PC, exports ONNX, and
@@ -268,5 +269,5 @@ serial logs, and a button for every test stage.
 
 - Camera capture (OV2640) instead of stored images
 - Authenticated / TLS MQTT broker instead of the public test broker
-- HTTP REST configuration endpoint and Amazon Alexa bridge
+- HTTP REST configuration endpoint
 - Real sensors (DHT22 / BME280, soil probe) replacing the UART emulator
