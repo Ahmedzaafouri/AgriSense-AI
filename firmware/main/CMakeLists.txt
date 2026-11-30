@@ -2,7 +2,7 @@ idf_component_register(
     SRCS "main.c" "sensor_acq.c" "net_mqtt.c" "flash_storage.c" "ai_farm_cls.cpp"
     INCLUDE_DIRS "."
     REQUIRES esp_adc driver esp_event esp_netif esp_pm esp_timer esp_wifi freertos json led_strip log mqtt nvs_flash spiffs esp-dl
-    # Demo images, used when /storage/images/<name> does not exist
+    # Demo images for the AI command (AI:<name>.jpg / {"ai":"<name>.jpg"})
     EMBED_FILES "../../ml/esp32-demo/main/test_images/fire.jpg"
                 "../../ml/esp32-demo/main/test_images/flood.jpg"
                 "../../ml/esp32-demo/main/test_images/normal.jpg"

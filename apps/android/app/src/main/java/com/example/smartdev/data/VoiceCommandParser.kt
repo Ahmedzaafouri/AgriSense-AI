@@ -14,21 +14,13 @@ data class VoiceCommand(val mqtt: String, val description: String)
  *   "allume la LED" / "turn on the light"      -> LED_ON
  *   "éteins la lumière"                          -> LED_OFF
  *   "mode automatique"                           -> AUTO
- *   "analyse l'image feu"                        -> AI:fire.jpg
  *   "règle le seuil d'humidité à 40"             -> CFG:{"soil_min":40}
- *   "état de la serre" / "status"                -> TELEMETRY
+ *   "redémarre la carte" / "reset the board"     -> RESET  (reboots the ESP32)
  *
  * Returns null when nothing matches, so the caller can try the next
  * recognition candidate.
  */
 object VoiceCommandParser {
-
-    private val SCENE_WORDS = mapOf(
-        "feu" to "fire", "incendie" to "fire", "fire" to "fire",
-        "inondation" to "flood", "crue" to "flood", "flood" to "flood",
-        "pluie" to "rain", "rain" to "rain",
-        "normal" to "normal", "normale" to "normal",
-    )
 
     private val OFF_WORDS = setOf(
         "eteins", "eteint", "eteindre", "eteignez", "arrete", "arreter", "arretez", "stop", "stoppe",
@@ -40,8 +32,10 @@ object VoiceCommandParser {
     )
     private val PUMP_WORDS = setOf("pompe", "pump", "irrigation", "arrose", "arroser", "arrosage", "water", "watering")
     private val LED_WORDS = setOf("led", "leds", "lumiere", "lampe", "light")
-    private val AI_WORDS = setOf("analyse", "analyser", "analyze", "image", "photo", "classe", "detecte", "ia", "ai")
-    private val STATUS_WORDS = setOf("etat", "status", "mesures", "mesure", "readings", "point", "resume", "telemetrie", "telemetry")
+    private val RESET_WORDS = setOf(
+        "reset", "reboot", "restart", "redemarre", "redemarrer", "redemarrez",
+        "reinitialise", "reinitialiser", "reinitialisez",
+    )
 
     fun parse(spoken: String): VoiceCommand? {
         val words = normalize(spoken)
@@ -53,10 +47,10 @@ object VoiceCommandParser {
             return VoiceCommand("AUTO", "Automatic mode")
         }
 
-        // "analyse l'image feu" -> AI:fire.jpg
-        val scene = words.firstNotNullOfOrNull { SCENE_WORDS[it] }
-        if (scene != null && set.any { it in AI_WORDS }) {
-            return VoiceCommand("AI:$scene.jpg", "AI on $scene.jpg")
+        // "redémarre la carte" / "reset the board" -> RESET. Not when a pump or
+        // LED word is present ("restart the pump" is not a board reboot).
+        if (set.any { it in RESET_WORDS } && set.none { it in PUMP_WORDS || it in LED_WORDS }) {
+            return VoiceCommand("RESET", "Reset the board")
         }
 
         // "seuil d'humidité à 40" -> CFG:{"soil_min":40}
@@ -84,10 +78,6 @@ object VoiceCommandParser {
                 on -> VoiceCommand("LED_ON", "LED ON")
                 else -> null
             }
-        }
-
-        if (set.any { it in STATUS_WORDS }) {
-            return VoiceCommand("TELEMETRY", "Telemetry request")
         }
         return null
     }

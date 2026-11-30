@@ -117,31 +117,6 @@
               <button type="button" class="cmd-btn ghost" data-command="LED_OFF">LED off</button>
             </div>
           </div>
-          <div class="command-group">
-            <h4>Mode</h4>
-            <div class="btn-row">
-              <button type="button" class="cmd-btn" data-command="AUTO">Automatic</button>
-              <button type="button" class="cmd-btn ghost" data-command="TELEMETRY">Refresh data</button>
-            </div>
-          </div>
-          <div class="command-group">
-            <h4>AI image analysis</h4>
-            <div class="btn-row">
-              <button type="button" class="cmd-btn ghost" data-command="AI:normal.jpg">Normal</button>
-              <button type="button" class="cmd-btn ghost" data-command="AI:rain.jpg">Rain</button>
-              <button type="button" class="cmd-btn ghost" data-command="AI:flood.jpg">Flood</button>
-              <button type="button" class="cmd-btn ghost" data-command="AI:fire.jpg">Fire</button>
-            </div>
-          </div>
-          <div class="command-group">
-            <h4>Storage &amp; config</h4>
-            <div class="btn-row">
-              <button type="button" class="cmd-btn ghost" data-command="STORAGE_INFO">Storage info</button>
-              <button type="button" class="cmd-btn ghost" data-command="IMAGES">Images</button>
-              <button type="button" class="cmd-btn ghost" data-command="HISTORY:10">History (10)</button>
-              <button type="button" class="cmd-btn ghost" data-command="CFG?">Read config</button>
-            </div>
-          </div>
           <form class="command-group" id="thresholdForm">
             <h4><label for="soilMin">Soil moisture threshold</label></h4>
             <div class="btn-row">
@@ -156,7 +131,7 @@
           <label for="customCommand">Custom command</label>
           <div class="btn-row">
             <input id="customCommand" type="text" autocomplete="off" spellcheck="false" maxlength="200"
-                   placeholder='e.g. PUMP_ON, AI:fire.jpg, CFG:{"temp_max":33}'>
+                   placeholder='e.g. PUMP_ON, AUTO, RESET, CFG:{"temp_max":33}'>
             <button type="submit" class="cmd-btn">Send</button>
           </div>
         </form>
@@ -175,6 +150,46 @@
           <span id="lastUpdate">No updates</span>
         </div>
         <canvas id="historyChart" aria-label="Temperature history chart"></canvas>
+      </article>
+
+      <article class="panel storage" aria-labelledby="storageTitle">
+        <div class="panel-heading">
+          <div>
+            <p>Flash storage</p>
+            <h3 id="storageTitle">Device history &amp; configuration</h3>
+          </div>
+          <span id="storageUpdated">Not read yet</span>
+        </div>
+
+        <div class="btn-row storage-actions">
+          <button type="button" class="cmd-btn" id="storageRefresh">Read storage</button>
+          <label class="rows-picker">last
+            <select id="historyCount" aria-label="Number of history rows">
+              <option>10</option><option selected>20</option><option>50</option>
+            </select>
+            rows of history.csv
+          </label>
+        </div>
+
+        <div class="storage-grid">
+          <section aria-label="SPIFFS usage">
+            <h4>SPIFFS</h4>
+            <div class="meter" role="meter" aria-valuemin="0" aria-valuemax="70" aria-label="Space used"><i id="spiffsBar"></i><b title="logging stops at 70 %"></b></div>
+            <dl class="kv" id="spiffsInfo"><dt>status</dt><dd>—</dd></dl>
+          </section>
+          <section aria-label="Configuration in NVS">
+            <h4>Configuration (NVS)</h4>
+            <dl class="kv" id="nvsConfig"><dt>status</dt><dd>—</dd></dl>
+          </section>
+        </div>
+
+        <h4 class="table-title">history.csv <span id="historyMeta"></span></h4>
+        <div class="table-wrap">
+          <table class="history-table">
+            <thead><tr><th>Uptime</th><th>Soil moisture</th><th>Air temp</th><th>Humidity</th><th>Pump</th></tr></thead>
+            <tbody id="historyRows"><tr><td colspan="5" class="empty">Press “Read storage” to load the rows saved in flash.</td></tr></tbody>
+          </table>
+        </div>
       </article>
     </section>
   </main>

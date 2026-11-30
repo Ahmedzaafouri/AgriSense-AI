@@ -3,6 +3,10 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_wifi.h"
 #include "mqtt_client.h"
 #include "sdkconfig.h"
@@ -83,62 +87,143 @@ static void handle_command(const char *cmd) {
         g_state.mqtt_pump_override = false;
         g_state.mqtt_led_override = false;
     } else if (strncmp(cmd, "AI:", 3) == 0) {
-        ai_request_image(cmd + 3);  // classify /storage/images/<file> (or demo image)
+        ai_request_image(cmd + 3);  // classify one of the embedded demo images
     } else if (strcmp(cmd, "STORAGE_INFO") == 0) {
         storage_publish_info();
     } else if (strncmp(cmd, "HISTORY:", 8) == 0) {
         int n = atoi(cmd + 8);
         storage_publish_history(n > 50 ? 50 : n);
-    } else if (strcmp(cmd, "IMAGES") == 0) {
-        storage_list_images();
-    } else if (strncmp(cmd, "DELETE_IMG:", 11) == 0) {
-        storage_delete_image(cmd + 11);
     } else if (strcmp(cmd, "CFG?") == 0) {
         publish_config();
     } else if (strncmp(cmd, "CFG:", 4) == 0) {
         apply_config(cmd + 4);
     } else if (strcmp(cmd, "TELEMETRY") == 0) {
         net_publish_telemetry();
+    } else if (strcmp(cmd, "RESET") == 0) {
+        // Remote reboot (e.g. voice command "reset the board"): acknowledge,
+        // give the QoS 0 reply time to leave, then restart. history.csv rows
+        // are written with a single fwrite, so a reboot here cannot tear one.
+        ESP_LOGW(TAG, "RESET command received, rebooting");
+        net_publish_msg(AGRI_REPLY_TOPIC, "{\"cmd\":\"reset\",\"ok\":true}");
+        vTaskDelay(pdMS_TO_TICKS(500));
+        esp_restart();
     } else {
         ESP_LOGW(TAG, "Ignoring unknown MQTT command: %s", cmd);
     }
 }
 
-/* Image upload: a JPEG published on AGRI_UPLOAD_TOPIC_PREFIX<name>.jpg arrives
- * in several MQTT_EVENT_DATA chunks; only the first one carries the topic. */
-static bool s_upload_active;
+/* ---- Image upload, RAM only ------------------------------------------------
+ * A JPEG published on AGRI_UPLOAD_TOPIC_PREFIX<name>.jpg arrives in several
+ * MQTT_EVENT_DATA chunks (only the first carries the topic). It is assembled
+ * in PSRAM and handed to the AI task, which classifies it and frees it.
+ * Nothing is written to flash. */
+#define UPLOAD_MAX_BYTES (80 * 1024)
+#define UPLOAD_NAME_MAX  20
+
+static uint8_t *s_up_buf;
+static size_t s_up_total;
+static char s_up_name[UPLOAD_NAME_MAX + 1];
+
+static bool upload_name_ok(const char *name) {
+    size_t len = strnlen(name, UPLOAD_NAME_MAX + 1);
+    if (len < 5 || len > UPLOAD_NAME_MAX || strcmp(name + len - 4, ".jpg") != 0) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '_' || c == '-' || c == '.';
+        if (!ok || (c == '.' && name[i + 1] == '.')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void upload_reply(const char *name, size_t bytes, const char *error) {
+    char json[160];
+    if (error) {
+        snprintf(json, sizeof(json), "{\"cmd\":\"upload\",\"image\":\"%.20s\",\"ok\":false,\"error\":\"%s\"}",
+                 name, error);
+        ESP_LOGW(TAG, "Upload of %.20s rejected: %s", name, error);
+    } else {
+        snprintf(json, sizeof(json),
+                 "{\"cmd\":\"upload\",\"image\":\"%s\",\"bytes\":%u,\"ok\":true,\"stored\":\"ram\"}",
+                 name, (unsigned)bytes);
+    }
+    net_publish_msg(AGRI_REPLY_TOPIC, json);
+}
+
+static void upload_abort(void) {
+    if (s_up_buf) {
+        heap_caps_free(s_up_buf);
+        s_up_buf = NULL;
+    }
+}
+
+static void upload_begin(const char *topic_name, size_t name_len, int total) {
+    upload_abort();
+    char name[32];
+    snprintf(name, sizeof(name), "%.*s", (int)name_len, topic_name);
+    if (!upload_name_ok(name)) {
+        upload_reply(name, 0, "invalid_filename");
+    } else if (total <= 0 || total > UPLOAD_MAX_BYTES) {
+        upload_reply(name, 0, "invalid_size");
+    } else if ((s_up_buf = heap_caps_malloc((size_t)total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) == NULL) {
+        upload_reply(name, 0, "out_of_memory");
+    } else {
+        s_up_total = (size_t)total;
+        snprintf(s_up_name, sizeof(s_up_name), "%s", name);
+    }
+}
+
+static void upload_chunk(const esp_mqtt_event_handle_t event) {
+    if (!s_up_buf) {
+        return;
+    }
+    size_t off = (size_t)event->current_data_offset, len = (size_t)event->data_len;
+    if (off + len > s_up_total) {
+        upload_abort();
+        upload_reply(s_up_name, 0, "invalid_size");
+        return;
+    }
+    memcpy(s_up_buf + off, event->data, len);
+    if (off + len == s_up_total) {
+        uint8_t *buf = s_up_buf;  // ownership goes to the AI task
+        s_up_buf = NULL;
+        upload_reply(s_up_name, s_up_total, NULL);
+        if (!ai_request_jpeg(s_up_name, buf, s_up_total)) {
+            upload_reply(s_up_name, 0, "ai_busy");
+        }
+    }
+}
 
 static void handle_data(esp_mqtt_event_handle_t event) {
     const size_t prefix_len = strlen(AGRI_UPLOAD_TOPIC_PREFIX);
     if (event->current_data_offset == 0) {
-        s_upload_active = false;
-        if (event->topic_len > (int)prefix_len && event->topic_len < (int)prefix_len + 32 &&
+        if (event->topic_len > (int)prefix_len &&
             memcmp(event->topic, AGRI_UPLOAD_TOPIC_PREFIX, prefix_len) == 0) {
-            char name[32];
-            memcpy(name, event->topic + prefix_len, (size_t)event->topic_len - prefix_len);
-            name[event->topic_len - prefix_len] = '\0';
-            s_upload_active = storage_image_begin(name, event->total_data_len);
-        } else if (event->topic_len == (int)strlen(MQTT_COMMAND_TOPIC) &&
-                   memcmp(event->topic, MQTT_COMMAND_TOPIC, (size_t)event->topic_len) == 0) {
-            if (event->data_len != event->total_data_len || event->data_len >= 256) {
-                ESP_LOGW(TAG, "Ignoring oversized MQTT command");
-                return;
-            }
-            char cmd[256];
-            memcpy(cmd, event->data, (size_t)event->data_len);
-            cmd[event->data_len] = '\0';
-            handle_command(cmd);
+            upload_begin(event->topic + prefix_len, (size_t)event->topic_len - prefix_len,
+                         event->total_data_len);
+            upload_chunk(event);
             return;
         }
-    }
-    if (s_upload_active) {
-        bool last = event->current_data_offset + event->data_len >= event->total_data_len;
-        bool ok = storage_image_write(event->data, (size_t)event->data_len);
-        if (!ok || last) {
-            storage_image_end(ok);
-            s_upload_active = false;
+        upload_abort();  // a new message that is not an upload ends any partial one
+        if (event->topic_len != (int)strlen(MQTT_COMMAND_TOPIC) ||
+            memcmp(event->topic, MQTT_COMMAND_TOPIC, (size_t)event->topic_len) != 0) {
+            return;
         }
+        if (event->data_len != event->total_data_len || event->data_len >= 256) {
+            ESP_LOGW(TAG, "Ignoring oversized MQTT command");
+            return;
+        }
+        char cmd[256];
+        memcpy(cmd, event->data, (size_t)event->data_len);
+        cmd[event->data_len] = 0;
+        handle_command(cmd);
+        return;
     }
+    upload_chunk(event);  // continuation of an upload (oversized commands are ignored)
 }
 
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
@@ -152,15 +237,12 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
         ESP_LOGI(TAG, "Connected to MQTT broker");
         if (esp_mqtt_client_subscribe(mqtt_client, MQTT_COMMAND_TOPIC, 1) < 0 ||
             esp_mqtt_client_subscribe(mqtt_client, AGRI_UPLOAD_TOPIC_PREFIX "+", 1) < 0) {
-            ESP_LOGE(TAG, "Failed to subscribe to command/upload topics");
+            ESP_LOGE(TAG, "Failed to subscribe to the command/upload topics");
         }
         break;
     case MQTT_EVENT_DISCONNECTED:
         ESP_LOGW(TAG, "Disconnected from MQTT broker");
-        if (s_upload_active) {
-            storage_image_end(false);
-            s_upload_active = false;
-        }
+        upload_abort();
         break;
     case MQTT_EVENT_DATA:
         handle_data(event);
@@ -181,8 +263,15 @@ static void wifi_event_handler(void *handler_args, esp_event_base_t event_base,
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         ESP_ERROR_CHECK(esp_wifi_connect());
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGW(TAG, "Wi-Fi disconnected; reconnecting");
-        ESP_ERROR_CHECK(esp_wifi_connect());
+        // esp_restart() (RESET command) stops Wi-Fi, which also raises this
+        // event: reconnecting then fails with ESP_ERR_WIFI_NOT_STARTED and must
+        // not abort, or the reboot turns into a crash.
+        esp_err_t err = esp_wifi_connect();
+        if (err == ESP_OK) {
+            ESP_LOGW(TAG, "Wi-Fi disconnected; reconnecting");
+        } else if (err != ESP_ERR_WIFI_NOT_STARTED) {
+            ESP_LOGE(TAG, "Wi-Fi reconnect failed: %s", esp_err_to_name(err));
+        }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP && !mqtt_started) {
         ESP_ERROR_CHECK(esp_mqtt_client_start(mqtt_client));
         mqtt_started = true;

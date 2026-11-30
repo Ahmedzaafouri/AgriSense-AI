@@ -30,14 +30,29 @@ class VoiceCommandParserTest {
     }
 
     @Test
-    fun `auto, ai, threshold and status`() {
+    fun `auto and threshold`() {
         assertEquals("AUTO", cmd("passe en mode automatique"))
         assertEquals("AUTO", cmd("auto mode"))
-        assertEquals("AI:fire.jpg", cmd("analyse l'image incendie"))
-        assertEquals("AI:flood.jpg", cmd("analyze the flood image"))
         assertEquals("CFG:{\"soil_min\":40}", cmd("règle le seuil d'humidité à 40 %"))
         assertNull(cmd("seuil 150"))
-        assertEquals("TELEMETRY", cmd("quel est l'état de la serre"))
+    }
+
+    @Test
+    fun `reset the board`() {
+        assertEquals("RESET", cmd("redémarre la carte"))
+        assertEquals("RESET", cmd("réinitialise l'ESP32"))
+        assertEquals("RESET", cmd("reset the board"))
+        assertEquals("RESET", cmd("reboot"))
+        assertNull(cmd("restart the pump"))   // pump word: not a reboot, and no on/off word
+        assertEquals("PUMP_ON", cmd("redémarre et allume la pompe"))
+    }
+
+    @Test
+    fun `status and image analysis are no longer voice commands`() {
+        assertNull(cmd("quel est l'état de la serre"))
+        assertNull(cmd("status"))
+        assertNull(cmd("analyse l'image feu"))
+        assertNull(cmd("analyze the fire image"))
     }
 
     @Test
@@ -47,7 +62,7 @@ class VoiceCommandParserTest {
         val firmware = net.readText()
         val phrases = listOf(
             "allume la pompe", "éteins la pompe", "allume la LED", "éteins la LED", "mode automatique",
-            "analyse l'image feu", "seuil d'humidité à 40", "état de la serre",
+            "seuil d'humidité à 40", "redémarre la carte",
         )
         for (p in phrases) {
             val mqtt = VoiceCommandParser.parse(p)!!.mqtt

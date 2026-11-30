@@ -207,8 +207,6 @@ const sendReading = (extra = {}, btn) => act(btn, async () => {
 
 // ------------------------------------------------------------------ AI
 
-const pendingClassify = new Set();
-
 function renderDemos() {
   $("#demos").innerHTML = ["fire", "flood", "normal", "rain"].map((c) => `
     <div class="demo">
@@ -273,27 +271,19 @@ function renderReply(r) {
     $("#sp-info").innerHTML = `
       <dt>used</dt><dd>${(r.used / 1024).toFixed(1)} KB of ${(r.total / 1048576).toFixed(2)} MB (${pct.toFixed(2)}%)</dd>
       <dt>history.csv</dt><dd>${r.history_rows} rows, ${(r.history_bytes / 1024).toFixed(1)} KB</dd>
-      <dt>images</dt><dd>${r.images}</dd>
       <dt>logging</dt><dd>${r.logging_stopped ? '<span class="err">stopped (≥70 % full)</span>' : "active"}</dd>`;
-  } else if (r.cmd === "images") {
-    $("#sp-images").innerHTML = r.images.length ? r.images.map((i) => `
-      <li><span>${esc(i.name)}</span><span class="muted">${(i.bytes / 1024).toFixed(1)} KB</span>
-      <button class="ghost" data-ai="${esc(i.name)}" data-via="mqtt">Classify</button>
-      <button class="ghost" data-del="${esc(i.name)}">Delete</button></li>`).join("")
-      : `<li class="muted">no images yet — upload one in AI vision</li>`;
   } else if (r.cmd === "config") {
     if (r.error) return toast(`config: ${r.error}`, true);
     $("#cfg-soil").value = r.soil_min; $("#cfg-temp").value = r.temp_max; $("#cfg-period").value = r.period;
     toast("config read from device");
   } else if (r.cmd === "upload") {
-    if (r.ok) {
-      toast(`${r.image} stored on ESP32 (${r.bytes} B)`);
-      if (pendingClassify.delete(r.image)) post("ai/request", { image: r.image, via: "mqtt" }).catch((e) => toast(e.message, true));
-      cmd("IMAGES");
-    } else toast(`upload ${r.image}: ${r.error || "failed"}`, true);
-  } else if (r.cmd === "delete_image") {
-    toast(r.ok ? `deleted ${r.image}` : `could not delete ${r.image}`, !r.ok);
-    cmd("IMAGES");
+    if (r.ok) toast(`${r.image} received in ESP32 RAM (${r.bytes} B), classifying…`);
+    else {
+      toast(`upload ${r.image}: ${r.error || "failed"}`, true);
+      if (pendingCompare === r.image) pendingCompare = null;
+    }
+  } else if (r.cmd === "reset") {
+    toast("ESP32 is rebooting…");
   }
 }
 
@@ -341,12 +331,14 @@ function onMqtt(m, ts) {
   const short = topic.replace(PREFIX, "");
   if (topic === `${PREFIX}device/status` && json) renderTelemetry(json, ts);
   else if (topic === `${PREFIX}ai/result` && json) {
-    addResult(json, "ESP32", ts);
-    if (pendingCompare === json.image && !json.error) {
-      $("#ai-compare").insertAdjacentHTML("beforeend", verdict("ESP32 (int8)", json));
+    addResult(json, json.source === "ram" ? "ESP32 (RAM)" : "ESP32", ts);
+    if (pendingCompare === json.image) {
+      $("#ai-compare").insertAdjacentHTML("beforeend", json.error
+        ? `<span class="err">ESP32: ${esc(json.error)}</span>` : verdict("ESP32 (int8)", json));
       pendingCompare = null;
     }
-  } else if (topic === `${PREFIX}device/reply` && json) renderReply(json);
+  }
+  else if (topic === `${PREFIX}device/reply` && json) renderReply(json);
   else if (topic === `${PREFIX}history/data`) addHistoryRow(payload);
 
   if (short === "device/status" && $("#mqtt-hide-status").checked) return;
@@ -396,7 +388,6 @@ function wire() {
       const r = await post("ai/pc", { data: b64 });
       addResult({ ...r, image: `${b.dataset.pc}.jpg` }, "PC");
     });
-    else if (b.dataset.del) cmd(`DELETE_IMG:${b.dataset.del}`, b);
     else if (b.classList.contains("preset")) {
       const p = PRESETS[b.dataset.state];
       fillEmulatorForm(p);
@@ -449,11 +440,10 @@ function wire() {
   };
   $("#ai-upload").onclick = (e) => act(e.target, async () => {
     const name = $("#ai-name").value.trim();
-    pendingClassify.add(name);
     pendingCompare = name;
     const r = await post("ai/upload", { name, data: uploadB64 });
     $("#ai-compare").innerHTML = r.pc ? verdict("PC (float ONNX)", r.pc) : `<span class="err">${esc(r.pc_error || "")}</span>`;
-    toast(`uploading ${name} (${r.bytes} B) to the ESP32…`);
+    toast(`sending ${name} (${r.bytes} B) to the ESP32's RAM…`);
   });
   $("#ai-pc").onclick = (e) => act(e.target, async () => {
     const r = await post("ai/pc", { data: uploadB64 });

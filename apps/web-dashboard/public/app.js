@@ -8,6 +8,8 @@ const elements = {
   pressure: document.getElementById("pressure"),
   co2: document.getElementById("co2"),
   windSpeed: document.getElementById("windSpeed"),
+  temperatureHint: document.getElementById("temperatureHint"),
+  humidityHint: document.getElementById("humidityHint"),
   uptime: document.getElementById("uptime"),
   stateValue: document.getElementById("stateValue"),
   rainBadge: document.getElementById("rainBadge"),
@@ -119,6 +121,11 @@ function drawChart() {
   ctx.fill();
 }
 
+function hint(value, low, high, lowText, highText, okText) {
+  if (value === null || value === undefined) return "Waiting for sensor data";
+  return value < low ? lowText : value > high ? highText : okText;
+}
+
 function renderStatus(status, mqttConnected) {
   displayValue(elements.airTemperature, status.airTemperature);
   displayValue(elements.airHumidity, status.airHumidity);
@@ -130,6 +137,10 @@ function renderStatus(status, mqttConnected) {
   displayValue(elements.co2, status.co2, 0);
   displayValue(elements.windSpeed, status.windSpeed);
   displayValue(elements.uptime, status.uptime, 0);
+  elements.temperatureHint.textContent = hint(status.airTemperature, 10, 35,
+    "Too cold for crops", "Heat stress", "Comfortable range");
+  elements.humidityHint.textContent = hint(status.airHumidity, 40, 80,
+    "Dry air", "Very humid", "Comfortable range");
 
   elements.stateValue.textContent = status.state || "Waiting";
   applyState(String(status.state || "waiting").toLowerCase());
@@ -234,11 +245,124 @@ document.getElementById("customForm").addEventListener("submit", async (event) =
 
 function setCommandsEnabled(enabled) {
   mqttOnline = enabled === true;
-  document.querySelectorAll(".commands button").forEach((button) => {
+  document.querySelectorAll(".commands button, .storage button").forEach((button) => {
     button.disabled = !mqttOnline;
     button.title = mqttOnline ? "" : "MQTT broker not connected";
   });
 }
+
+// ---------- Storage panel ----------
+// Each read is one HTTP request: the server publishes the command and waits for
+// the ESP32's answer (device/reply, history/data), so live telemetry cannot
+// interleave with it.
+const storageEls = {
+  refresh: document.getElementById("storageRefresh"),
+  count: document.getElementById("historyCount"),
+  bar: document.getElementById("spiffsBar"),
+  info: document.getElementById("spiffsInfo"),
+  config: document.getElementById("nvsConfig"),
+  rows: document.getElementById("historyRows"),
+  meta: document.getElementById("historyMeta"),
+  updated: document.getElementById("storageUpdated"),
+};
+
+async function getJson(url) {
+  const response = await fetch(url);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+
+function fillKv(dl, pairs) {
+  dl.replaceChildren(...pairs.flatMap(([key, value, bad]) => {
+    const dt = document.createElement("dt");
+    dt.textContent = key;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    if (bad) dd.className = "bad";
+    return [dt, dd];
+  }));
+}
+
+function showError(target, error) {
+  fillKv(target, [["error", error.message, true]]);
+}
+
+function formatUptime(seconds) {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = Math.floor(seconds % 60);
+  return h ? `${h} h ${String(m).padStart(2, "0")} min` : m ? `${m} min ${String(s).padStart(2, "0")} s` : `${s} s`;
+}
+
+function renderInfo(info) {
+  if (!info.mounted) {
+    storageEls.bar.style.width = "0";
+    return fillKv(storageEls.info, [["status", "SPIFFS not mounted", true]]);
+  }
+  const pct = (info.used / info.total) * 100;
+  storageEls.bar.style.width = `${Math.min(100, pct).toFixed(1)}%`;
+  storageEls.bar.parentElement.setAttribute("aria-valuenow", pct.toFixed(1));
+  fillKv(storageEls.info, [
+    ["used", `${(info.used / 1024).toFixed(1)} KB of ${(info.total / 1048576).toFixed(2)} MB (${pct.toFixed(2)} %)`],
+    ["history.csv", `${info.history_rows} rows · ${(info.history_bytes / 1024).toFixed(1)} KB`],
+    ["logging", info.logging_stopped ? "stopped (70 % full)" : "active", info.logging_stopped],
+  ]);
+}
+
+function renderConfig(cfg) {
+  fillKv(storageEls.config, [
+    ["soil_min", `${cfg.soil_min} %  (pump starts below)`],
+    ["temp_max", `${Number(cfg.temp_max).toFixed(1)} °C  (pump starts above)`],
+    ["period", `${cfg.period} s between samples`],
+  ]);
+}
+
+function renderHistory({ requested, rows }) {
+  storageEls.meta.textContent = `· latest ${rows.length} of ${requested} requested, newest first`;
+  if (!rows.length) {
+    storageEls.rows.innerHTML = '<tr><td colspan="5" class="empty">No rows in history.csv yet.</td></tr>';
+    return;
+  }
+  storageEls.rows.replaceChildren(...rows.slice().reverse().map((r) => {
+    const tr = document.createElement("tr");
+    const cells = [formatUptime(r.uptime_s), `${r.soil_pct} %`, `${r.temp_c.toFixed(1)} °C`,
+      `${r.hum_pct.toFixed(1)} %`, r.pump_on ? "ON" : "off"];
+    cells.forEach((text, i) => {
+      const td = document.createElement("td");
+      td.textContent = text;
+      if (i === 4 && r.pump_on) td.className = "on";
+      tr.append(td);
+    });
+    return tr;
+  }));
+}
+
+async function readStorage() {
+  const button = storageEls.refresh;
+  button.disabled = true;
+  button.textContent = "Reading…";
+  storageEls.updated.textContent = "Waiting for the ESP32…";
+  // The server runs these one after the other; each waits for its own answer.
+  const [info, config, history] = await Promise.allSettled([
+    getJson("/api/storage/info"),
+    getJson("/api/storage/config"),
+    getJson(`/api/storage/history?n=${storageEls.count.value}`),
+  ]);
+  if (info.status === "fulfilled") renderInfo(info.value.info); else showError(storageEls.info, info.reason);
+  if (config.status === "fulfilled") renderConfig(config.value.config); else showError(storageEls.config, config.reason);
+  if (history.status === "fulfilled") {
+    renderHistory(history.value);
+  } else {
+    storageEls.rows.innerHTML = '<tr><td colspan="5" class="empty error"></td></tr>';
+    storageEls.rows.querySelector("td").textContent = history.reason.message;
+  }
+  storageEls.updated.textContent = `Read ${new Date().toLocaleTimeString()}`;
+  button.textContent = "Read storage";
+  button.disabled = !mqttOnline;
+}
+
+storageEls.refresh.addEventListener("click", readStorage);
 
 const eventSource = new EventSource("/api/events");
 eventSource.onmessage = (event) => {

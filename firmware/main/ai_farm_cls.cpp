@@ -5,8 +5,10 @@
  * ml/models/farm_cls.espdl, classes fire/flood/normal/rain)
  * on a JPEG and acts on the result.
  *
- * Image source: /storage/images/<name> on SPIFFS, otherwise one of the demo
- * images embedded in flash (fire.jpg, flood.jpg, normal.jpg, rain.jpg).
+ * Image source: one of the demo images embedded in flash
+ * (fire.jpg, flood.jpg, normal.jpg, rain.jpg), or a JPEG uploaded over MQTT
+ * that is held in PSRAM only (ai_request_jpeg) and freed after inference.
+ * Nothing is read from or written to SPIFFS.
  *
  * Requests: ai_request_image() from any task (MQTT "AI:<name>" command or
  * serial {"ai":"<name>"}); inference runs in its own task.
@@ -39,7 +41,6 @@
 static const char *TAG = "AI_FARM";
 
 static constexpr size_t MAX_FILENAME_LEN = 48;
-static constexpr size_t MAX_JPEG_SIZE = 80 * 1024;
 static constexpr int AI_TASK_STACK = 16 * 1024;
 static constexpr int AI_QUEUE_LEN = 4;
 
@@ -72,6 +73,8 @@ static const embedded_image_t embedded_images[] = {
 
 struct ai_request_t {
     char filename[MAX_FILENAME_LEN];
+    uint8_t *data;  // uploaded JPEG in PSRAM (owned by the request), or nullptr
+    size_t len;
 };
 
 class FarmPostprocessor : public dl::cls::ClsPostprocessor {
@@ -129,33 +132,54 @@ static bool is_safe_jpeg_filename(const char *filename)
     return true;
 }
 
-/* Loads /storage/images/<filename> into PSRAM. Returns nullptr if absent. */
-static uint8_t *load_spiffs_jpeg(const char *filename, size_t *out_len, const char **err)
+/* Area (box-filter) downscale of an RGB888 image to MODEL_INPUT x MODEL_INPUT.
+ *
+ * ESP-DL's ImagePreprocessor only resizes with nearest neighbour, which drops
+ * the thin 1-2 px rain streaks the model was trained to see (training resizes
+ * smoothly): rain accuracy fell to ~64 % even with the float model. Averaging
+ * every source pixel into the output first matches training (200/200 on the
+ * dataset) and leaves ESP-DL's own resize as an identity copy.
+ * Returns a PSRAM image the caller frees, or data == nullptr on OOM. */
+static constexpr int MODEL_INPUT = 96;
+
+static dl::image::img_t area_resize_rgb888(const dl::image::img_t &src)
 {
-    char path[80];
-    snprintf(path, sizeof(path), "/storage/images/%s", filename);
-    FILE *f = fopen(path, "rb");
-    if (f == nullptr) {
-        return nullptr;
+    dl::image::img_t dst = {};
+    const int sw = src.width, sh = src.height, D = MODEL_INPUT;
+    uint8_t *out = (uint8_t *)heap_caps_malloc(D * D * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (out == nullptr) {
+        return dst;
     }
-    uint8_t *buf = nullptr;
-    long size = -1;
-    if (fseek(f, 0, SEEK_END) == 0) {
-        size = ftell(f);
+    const uint8_t *in = (const uint8_t *)src.data;
+    for (int dy = 0; dy < D; ++dy) {
+        const int y0 = dy * sh / D;
+        int y1 = ((dy + 1) * sh + D - 1) / D;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int dx = 0; dx < D; ++dx) {
+            const int x0 = dx * sw / D;
+            int x1 = ((dx + 1) * sw + D - 1) / D;
+            if (x1 <= x0) x1 = x0 + 1;
+            uint32_t r = 0, g = 0, b = 0;
+            for (int y = y0; y < y1; ++y) {
+                const uint8_t *p = in + ((size_t)y * sw + x0) * 3;
+                for (int x = x0; x < x1; ++x, p += 3) {
+                    r += p[0];
+                    g += p[1];
+                    b += p[2];
+                }
+            }
+            const uint32_t n = (uint32_t)((y1 - y0) * (x1 - x0));
+            uint8_t *q = out + ((size_t)dy * D + dx) * 3;
+            q[0] = (uint8_t)((r + n / 2) / n);
+            q[1] = (uint8_t)((g + n / 2) / n);
+            q[2] = (uint8_t)((b + n / 2) / n);
+        }
     }
-    if (size <= 0 || (size_t)size > MAX_JPEG_SIZE || fseek(f, 0, SEEK_SET) != 0) {
-        *err = "invalid_image_size";
-    } else if ((buf = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) == nullptr) {
-        *err = "memory_allocation_failed";
-    } else if (fread(buf, 1, size, f) != (size_t)size) {
-        heap_caps_free(buf);
-        buf = nullptr;
-        *err = "file_read_error";
-    } else {
-        *out_len = (size_t)size;
-    }
-    fclose(f);
-    return buf;
+    dst.data = out;
+    dst.width = D;
+    dst.height = D;
+    dst.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB888;
+    return dst;
 }
 
 static const char *action_for(const char *label)
@@ -166,46 +190,32 @@ static const char *action_for(const char *label)
     return "NONE";
 }
 
+static void classify_jpeg(const char *filename, const uint8_t *jpg, size_t jpg_len, const char *source);
+
 extern "C" void execute_ai_image_command(const char *filename)
+{
+    if (!is_safe_jpeg_filename(filename)) {
+        publish_error(filename, "invalid_filename");
+        return;
+    }
+    for (const auto &img : embedded_images) {
+        if (strcmp(img.name, filename) == 0) {
+            classify_jpeg(filename, img.start, (size_t)(img.end - img.start), "embedded");
+            return;
+        }
+    }
+    publish_error(filename, "file_not_found");
+}
+
+/* Decode, resize, classify, act and publish. `source`: "embedded" or "ram". */
+static void classify_jpeg(const char *filename, const uint8_t *jpg, size_t jpg_len, const char *source)
 {
     if (s_cls == nullptr) {
         publish_error(filename, "model_not_loaded");
         return;
     }
-    if (!is_safe_jpeg_filename(filename)) {
-        publish_error(filename, "invalid_filename");
-        return;
-    }
-
-    const char *err = nullptr;
-    size_t jpg_len = 0;
-    uint8_t *spiffs_buf = load_spiffs_jpeg(filename, &jpg_len, &err);
-    const uint8_t *jpg = spiffs_buf;
-    const char *source = "spiffs";
-    if (err != nullptr) {
-        publish_error(filename, err);
-        return;
-    }
-    if (jpg == nullptr) {
-        for (const auto &img : embedded_images) {
-            if (strcmp(img.name, filename) == 0) {
-                jpg = img.start;
-                jpg_len = (size_t)(img.end - img.start);
-                source = "embedded";
-                break;
-            }
-        }
-    }
-    if (jpg == nullptr) {
-        publish_error(filename, "file_not_found");
-        return;
-    }
-
     dl::image::jpeg_img_t jpeg = {.data = (void *)jpg, .data_len = jpg_len};
     dl::image::img_t rgb = dl::image::sw_decode_jpeg(jpeg, dl::image::DL_IMAGE_PIX_TYPE_RGB888);
-    if (spiffs_buf) {
-        heap_caps_free(spiffs_buf);
-    }
     if (rgb.data == nullptr) {
         publish_error(filename, "jpeg_decode_failed");
         return;
@@ -213,10 +223,17 @@ extern "C" void execute_ai_image_command(const char *filename)
 
     if (s_pm_lock) esp_pm_lock_acquire(s_pm_lock);  // full 240 MHz for inference
     const int64_t t0 = esp_timer_get_time();
-    auto &res = s_cls->run(rgb);
+    dl::image::img_t small = area_resize_rgb888(rgb);
+    heap_caps_free(rgb.data);
+    if (small.data == nullptr) {
+        if (s_pm_lock) esp_pm_lock_release(s_pm_lock);
+        publish_error(filename, "memory_allocation_failed");
+        return;
+    }
+    auto &res = s_cls->run(small);
     const int64_t ms = (esp_timer_get_time() - t0) / 1000;
     if (s_pm_lock) esp_pm_lock_release(s_pm_lock);
-    heap_caps_free(rgb.data);
+    heap_caps_free(small.data);
 
     if (res.empty()) {
         publish_error(filename, "no_result");
@@ -269,7 +286,12 @@ static void ai_task(void *arg)
     ai_request_t req;
     while (true) {
         if (xQueueReceive(s_queue, &req, portMAX_DELAY) == pdTRUE) {
-            execute_ai_image_command(req.filename);
+            if (req.data != nullptr) {
+                classify_jpeg(req.filename, req.data, req.len, "ram");
+                heap_caps_free(req.data);  // the upload never outlives its inference
+            } else {
+                execute_ai_image_command(req.filename);
+            }
         }
     }
 }
@@ -301,5 +323,24 @@ extern "C" bool ai_request_image(const char *filename)
         return false;
     }
     ESP_LOGI(TAG, "Queued AI request: %s", req.filename);
+    return true;
+}
+
+extern "C" bool ai_request_jpeg(const char *filename, uint8_t *data, size_t len)
+{
+    if (s_queue == nullptr || filename == nullptr || data == nullptr) {
+        heap_caps_free(data);
+        return false;
+    }
+    ai_request_t req = {};
+    snprintf(req.filename, sizeof(req.filename), "%s", filename);
+    req.data = data;
+    req.len = len;
+    if (xQueueSend(s_queue, &req, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "AI queue full, dropped uploaded %s", req.filename);
+        heap_caps_free(data);
+        return false;
+    }
+    ESP_LOGI(TAG, "Queued AI request: %s (%u B in RAM)", req.filename, (unsigned)len);
     return true;
 }

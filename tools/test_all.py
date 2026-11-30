@@ -16,8 +16,9 @@ Stages (each prints PASS / FAIL / SKIP, exit code is 1 if anything FAILs):
   hil        on a flashed board: boot log (SPIFFS, AI model load), PC
              emulator -> ESP32 serial -> MQTT telemetry for every state,
              on-device AI on the 4 demo images (serial + MQTT requests,
-             bad input), SPIFFS info/history/upload/delete, NVS config,
-             PUMP_ON/PUMP_OFF  (needs --port)                        [opt-in]
+             bad input), image upload classified from RAM (not stored),
+             SPIFFS info/history, NVS config, PUMP_ON/PUMP_OFF,
+             RESET over MQTT  (needs --port)                          [opt-in]
 
 Usage:
   python tools/test_all.py                      # everything that can run here
@@ -61,8 +62,8 @@ STATUS_TOPIC = "elbahi-sd7x9/device/status"
 AI_TOPIC = "elbahi-sd7x9/ai/result"
 REPLY_TOPIC = "elbahi-sd7x9/device/reply"
 HISTORY_TOPIC = "elbahi-sd7x9/history/data"
-UPLOAD_PREFIX = "elbahi-sd7x9/device/upload/"
 CMD_TOPIC = "elbahi-sd7x9/device/cmd"
+UPLOAD_PREFIX = "elbahi-sd7x9/device/upload/"
 STATES = ("normal", "rain", "flood", "fire")
 
 
@@ -136,6 +137,14 @@ def stage_contract(_args) -> str:
     check(re.findall(r'"(\w+)"', names) == ["fire", "flood", "normal", "rain"],
           "firmware class order differs from training order fire/flood/normal/rain")
     check('"AI:"' in net_c and '"ai"' in sensor_c, "AI request not wired to MQTT and serial")
+    check('"RESET"' in net_c, "firmware has no RESET command (Android voice 'reset the board')")
+    # Uploaded images are classified from RAM only: no image commands, and
+    # neither the MQTT nor the AI module may open files.
+    ai_c = (FIRMWARE / "main" / "ai_farm_cls.cpp").read_text(encoding="utf-8")
+    for removed in ('"IMAGES"', '"DELETE_IMG:"'):
+        check(removed not in net_c, f"image storage command is back: {removed}")
+    check("fopen" not in net_c and "fopen" not in ai_c, "MQTT/AI code writes or reads files (uploads must stay in RAM)")
+    check("ai_request_jpeg" in net_c, "MQTT upload is not handed to the AI task")
     for key in ("ai_class", "ai_score", "ai_cmd"):
         check(f'"{key}"' in net_c, f"telemetry lacks {key}")
     for path in (WEB / ".env.example",
@@ -222,7 +231,23 @@ def stage_web(_args) -> str:
     check(fw["pumpOn"] is True, "pump field not mapped to pumpOn")
     check([r["state"] for r in res[5:]] == ["Fire", "Flood", "Rain", "Normal"],
           "state derived from sensor values")
-    return f"{len(res)} payloads normalized"
+
+    # Command validation + history.csv row parsing used by the storage panel.
+    script = (
+        "const s=require('./server.js');const ok=(c)=>{try{return s.validateCommand(c)}catch(e){return 'ERR'}};"
+        "process.stdout.write(JSON.stringify({cmds:['reset','AI:fire.jpg','IMAGES','DELETE_IMG:a.jpg',"
+        "'AI:x.jpg','HISTORY:20','HISTORY:51'].map(ok),row:s.parseHistoryRow('125,42,24.5,55.0,1'),"
+        "bad:s.parseHistoryRow('uptime_s,soil_pct,temp_c,hum_pct,pump_on')}))"
+    )
+    out = subprocess.run([shutil.which("node"), "-e", script], cwd=WEB, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=60)
+    check(out.returncode == 0, f"node failed: {out.stderr.strip()}")
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    check(got["cmds"] == ["RESET", "AI:fire.jpg", "ERR", "ERR", "ERR", "HISTORY:20", "ERR"],
+          f"web command validation: {got['cmds']}")
+    check(got["row"] == {"uptime_s": 125, "soil_pct": 42, "temp_c": 24.5, "hum_pct": 55, "pump_on": True}
+          and got["bad"] is None, f"history row parsing: {got}")
+    return f"{len(res)} payloads normalized, commands + history rows ok"
 
 
 def stage_partitions(_args) -> str:
@@ -283,7 +308,35 @@ def stage_model(_args) -> str:
     for c in classes:
         got = predict(fw_imgs / f"{c}.jpg")
         check(got == c, f"firmware test image {c}.jpg predicted as {got}")
-    return f"val {correct}/{len(val)} ({acc:.0%}), firmware test images ok"
+
+    # The firmware shrinks the decoded JPEG with a box filter (area_resize_rgb888
+    # in ai_farm_cls.cpp) because ESP-DL's own resize is nearest-neighbour, which
+    # loses the thin rain streaks (rain fell to ~64 %). Reproduce that resize.
+    ai_cpp = (FIRMWARE / "main" / "ai_farm_cls.cpp").read_text(encoding="utf-8")
+    check("area_resize_rgb888(rgb)" in ai_cpp, "firmware no longer box-filters images before the model")
+
+    def firmware_resize(img: Image.Image, d: int = 96):
+        a = np.asarray(img, np.int64)
+        h, w = a.shape[:2]
+        ii = np.zeros((h + 1, w + 1, 3), np.int64)
+        ii[1:, 1:] = a.cumsum(0).cumsum(1)                      # integral image
+        y0 = np.arange(d) * h // d; y1 = np.maximum(y0 + 1, ((np.arange(d) + 1) * h + d - 1) // d)
+        x0 = np.arange(d) * w // d; x1 = np.maximum(x0 + 1, ((np.arange(d) + 1) * w + d - 1) // d)
+        tot = ii[y1][:, x1] - ii[y0][:, x1] - ii[y1][:, x0] + ii[y0][:, x0]
+        n = ((y1 - y0)[:, None] * (x1 - x0)[None, :])[..., None]
+        return ((tot + n // 2) // n).astype(np.float32)
+
+    per_class = {c: [0, 0] for c in classes}
+    for p in sorted((MODEL_DIR / "dataset").glob("*/*/*.jpg")):
+        x = (firmware_resize(Image.open(p).convert("RGB")) / 255.0).transpose(2, 0, 1)[None]
+        got = classes[int(np.argmax(sess.run(None, {name: x})[0][0]))]
+        per_class[p.parent.name][0] += got == p.parent.name
+        per_class[p.parent.name][1] += 1
+    for c, (ok, n) in per_class.items():
+        check(ok / n >= 0.95, f"{c}: {ok}/{n} with the firmware's resize")
+    fw_ok = sum(v[0] for v in per_class.values())
+    fw_n = sum(v[1] for v in per_class.values())
+    return f"val {correct}/{len(val)} ({acc:.0%}), firmware resize {fw_ok}/{fw_n}, test images ok"
 
 
 def stage_android(_args) -> str:
@@ -460,6 +513,14 @@ def stage_hil(args) -> str:
             time.sleep(0.2)
         return False
 
+    def wait_log_after(index, text, timeout):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if any(text in line for line in logs[index:]):
+                return True
+            time.sleep(0.2)
+        return False
+
     def send(obj):
         ser.write((json.dumps(obj, separators=(",", ":")) + "\n").encode())
 
@@ -521,7 +582,7 @@ def stage_hil(args) -> str:
             check(res.get("error") == err, f"AI:{bad} -> {res}")
         results.append("MQTT AI + bad input")
 
-        # 5. Storage: SPIFFS info + history.csv, image upload -> AI from SPIFFS, NVS config.
+        # 5. Storage: SPIFFS info + history.csv, NVS config.
         def command(c):
             client.publish(CMD_TOPIC, c, qos=1).wait_for_publish(5)
 
@@ -550,24 +611,6 @@ def stage_hil(args) -> str:
             time.sleep(0.2)
         check(len(rows) == 3 and all(r.count(",") == 4 for r in rows), f"history rows: {rows}")
 
-        img = MODEL_DIR / "dataset" / "val" / "flood" / "flood_005.jpg"
-        name = "hil_flood.jpg"
-        client.publish(UPLOAD_PREFIX + name, img.read_bytes(), qos=1).wait_for_publish(10)
-        up = wait_for(lambda d: d.get("cmd") == "upload" and d.get("image") == name, 30, "upload", REPLY_TOPIC)
-        check(up.get("ok") is True and up.get("bytes") == img.stat().st_size, f"upload: {up}")
-        command(f"AI:{name}")
-        res = wait_for(lambda d: d.get("image") == name, 30, f"AI {name}", AI_TOPIC)
-        check(res.get("source") == "spiffs" and res.get("class") == "flood", f"AI on uploaded image: {res}")
-        command("IMAGES")
-        imgs = reply("images")
-        check(any(i["name"] == name for i in imgs["images"]), f"{name} not listed: {imgs}")
-        command(f"DELETE_IMG:{name}")
-        check(reply("delete_image").get("ok") is True, "delete failed")
-        client.publish(UPLOAD_PREFIX + "bad$name.jpg", b"x", qos=1).wait_for_publish(5)
-        bad = wait_for(lambda d: d.get("cmd") == "upload" and d.get("image") == "bad$name.jpg",
-                       20, "bad upload", REPLY_TOPIC)
-        check(bad.get("error") == "invalid_filename", f"bad upload name accepted: {bad}")
-
         command("CFG?")
         cfg = reply("config")
         command('CFG:{"soil_min":500}')
@@ -576,7 +619,27 @@ def stage_hil(args) -> str:
         command("CFG:" + json.dumps(restore))
         saved = reply("config")
         check(all(saved[k] == v for k, v in restore.items()), f"config round-trip: {saved}")
-        results.append(f"storage ({info['history_rows']} history rows, upload+AI+delete, NVS config)")
+        check("images" not in info, f"firmware still reports stored images: {info}")
+
+        # Upload a JPEG: classified from RAM, never written to SPIFFS.
+        img = MODEL_DIR / "dataset" / "val" / "rain" / "rain_007.jpg"  # was misread as normal before the box-filter fix
+        name = "hil_rain.jpg"
+        client.publish(UPLOAD_PREFIX + name, img.read_bytes(), qos=1).wait_for_publish(10)
+        up = wait_for(lambda d: d.get("cmd") == "upload" and d.get("image") == name, 30, "upload", REPLY_TOPIC)
+        check(up.get("ok") is True and up.get("stored") == "ram" and up.get("bytes") == img.stat().st_size,
+              f"upload: {up}")
+        res = wait_for(lambda d: d.get("image") == name, 30, f"AI {name}", AI_TOPIC)
+        check(res.get("source") == "ram" and res.get("class") == "rain", f"AI on uploaded image: {res}")
+        command("STORAGE_INFO")
+        after_up = reply("storage_info")
+        grew = after_up["used"] - info["used"]
+        check(grew < img.stat().st_size // 2, f"SPIFFS grew {grew} B after an upload: image was stored")
+        client.publish(UPLOAD_PREFIX + "bad$name.jpg", b"x", qos=1).wait_for_publish(5)
+        bad = wait_for(lambda d: d.get("cmd") == "upload" and d.get("image") == "bad$name.jpg",
+                       20, "bad upload", REPLY_TOPIC)
+        check(bad.get("error") == "invalid_filename", f"bad upload name accepted: {bad}")
+        results.append(f"RAM upload ({res['class']} {res['score']:.0%}, SPIFFS +{grew} B)")
+        results.append(f"storage ({info['history_rows']} history rows, NVS config)")
 
         # 6. MQTT pump commands (override every automatic rule).
         for cmd, want in (("PUMP_ON", True), ("PUMP_OFF", False)):
@@ -584,6 +647,17 @@ def stage_hil(args) -> str:
             got = wait_for(lambda x, want=want: x.get("pump") is want, 20, cmd)
             check(got["pump"] is want, cmd)
         results.append("pump commands")
+
+        # 7. RESET over MQTT (Android voice "reset the board"): ack, reboot, back online.
+        boot_mark = len(logs)
+        command("RESET")
+        check(reply("reset").get("ok") is True, "RESET not acknowledged")
+        if has_console:
+            check(wait_log_after(boot_mark, "Boot #", 30), "no boot log after RESET")
+        else:
+            time.sleep(3)  # let the reboot start before looking for fresh telemetry
+        wait_for(lambda _d: True, 90, "telemetry after RESET")
+        results.append("RESET reboots the board")
 
         if has_console:
             check(not any("Guru Meditation" in l or "abort()" in l for l in logs), "ESP32 crashed")

@@ -168,6 +168,7 @@ button.busy { opacity: .6; }
 .upload-side { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .upload-side > label input { flex: 1; }
 .compare { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 4px; }
+.small-note { margin: 0; font-size: 12px; }
 .verdict { background: var(--soft); border-radius: 10px; padding: 8px 10px; }
 .verdict .who { font-size: 11px; color: var(--muted); }
 .verdict .cls { font-size: 18px; font-weight: 700; text-transform: capitalize; }

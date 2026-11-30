@@ -44,7 +44,7 @@ typedef struct {
 #define AGRI_AI_RESULT_TOPIC "elbahi-sd7x9/ai/result"
 #define AGRI_REPLY_TOPIC "elbahi-sd7x9/device/reply"           // storage/config replies
 #define AGRI_HISTORY_TOPIC "elbahi-sd7x9/history/data"         // one CSV row per message
-#define AGRI_UPLOAD_TOPIC_PREFIX "elbahi-sd7x9/device/upload/" // + <name>.jpg, JPEG bytes
+#define AGRI_UPLOAD_TOPIC_PREFIX "elbahi-sd7x9/device/upload/" // + <name>.jpg: JPEG classified from RAM
 
 extern device_config_t g_cfg;
 extern device_state_t g_state;
@@ -54,12 +54,7 @@ void storage_init_and_load_cfg(void);
 void storage_save_cfg(void);
 void storage_append_history(void);
 void storage_publish_history(int max_lines);
-void storage_publish_info(void);              // SPIFFS usage, rows, images -> reply topic
-void storage_list_images(void);               // /storage/images/* -> reply topic
-void storage_delete_image(const char *name);
-bool storage_image_begin(const char *name, int total_len);  // upload to /storage/images
-bool storage_image_write(const char *data, size_t len);
-void storage_image_end(bool ok);
+void storage_publish_info(void);              // SPIFFS usage + history rows -> reply topic
 
 // Member 1 (Sensors & Actuators)
 void sensors_init(void);
@@ -75,7 +70,8 @@ void net_publish_msg(const char *topic, const char *payload);
 
 // Member 4 (Edge-AI farm classifier, ESP-DL)
 void ai_init(void);                                  // load model, start AI task
-bool ai_request_image(const char *filename);         // queue a JPEG (any task)
+bool ai_request_image(const char *filename);         // queue an embedded demo JPEG (any task)
+bool ai_request_jpeg(const char *filename, uint8_t *data, size_t len); // queue a PSRAM JPEG; takes ownership
 void execute_ai_image_command(const char *filename); // run now (AI task only)
 #ifdef __cplusplus
 }

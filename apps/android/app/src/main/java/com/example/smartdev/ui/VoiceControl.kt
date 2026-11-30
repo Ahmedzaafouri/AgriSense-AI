@@ -112,9 +112,9 @@ fun VoiceControlPanel(
         }
         Text(
             if (french) "« allume la pompe », « éteins la LED », « mode automatique », " +
-                "« analyse l'image feu », « seuil d'humidité à 40 », « état de la serre »"
+                "« seuil d'humidité à 40 », « redémarre la carte »"
             else "\"turn on the pump\", \"turn off the LED\", \"automatic mode\", " +
-                "\"analyze the fire image\", \"soil threshold 40\", \"status\"",
+                "\"soil threshold 40\", \"reset the board\"",
             color = Muted, fontSize = 13.sp, lineHeight = 18.sp,
             modifier = Modifier.padding(top = 8.dp, bottom = 14.dp),
         )

@@ -12,6 +12,7 @@ const telemetryTopic = process.env.MQTT_TELEMETRY_TOPIC || "elbahi-sd7x9/device/
 const commandTopic = process.env.MQTT_COMMAND_TOPIC || "elbahi-sd7x9/device/cmd";
 const replyTopic = process.env.MQTT_REPLY_TOPIC || "elbahi-sd7x9/device/reply";
 const aiTopic = process.env.MQTT_AI_TOPIC || "elbahi-sd7x9/ai/result";
+const historyTopic = process.env.MQTT_HISTORY_TOPIC || "elbahi-sd7x9/history/data";
 
 const initialStatus = {
   airTemperature: null,
@@ -117,7 +118,7 @@ function normalize(payload) {
 // Commands understood by firmware/main/net_mqtt.c handle_command().
 const SIMPLE_COMMANDS = new Set([
   "LED_ON", "LED_OFF", "PUMP_ON", "PUMP_OFF", "AUTO",
-  "TELEMETRY", "STORAGE_INFO", "IMAGES", "CFG?",
+  "TELEMETRY", "STORAGE_INFO", "CFG?", "RESET",
 ]);
 const CFG_LIMITS = { soil_min: [0, 100], temp_max: [-20, 80], period: [1, 3600] };
 
@@ -130,8 +131,8 @@ function validateCommand(raw) {
   const upper = command.toUpperCase();
   if (SIMPLE_COMMANDS.has(upper)) return upper;
 
-  let match = command.match(/^(AI|DELETE_IMG):([A-Za-z0-9_.-]{1,40}\.jpg)$/i);
-  if (match) return `${match[1].toUpperCase()}:${match[2]}`;
+  let match = command.match(/^AI:(fire|flood|normal|rain)\.jpg$/i);
+  if (match) return `AI:${match[1].toLowerCase()}.jpg`;
 
   match = command.match(/^HISTORY:(\d{1,2})$/i);
   if (match) {
@@ -161,6 +162,121 @@ function validateCommand(raw) {
   }
   throw new Error(`unknown command "${command}"`);
 }
+
+// ---------- Storage requests (request -> wait for the device's answer) ----------
+// The firmware answers STORAGE_INFO / CFG? on device/reply and HISTORY:n with
+// one CSV row per message on history/data. These requests are awaited here, on
+// the server, so the browser gets one JSON answer instead of having to pick the
+// replies out of the live telemetry stream. Requests run one at a time so two
+// HISTORY reads can never interleave their rows.
+const listeners = new Set();
+let deviceQueue = Promise.resolve();
+
+function onDeviceMessage(topic, text) {
+  for (const listener of [...listeners]) listener(topic, text);
+}
+
+function publishCommand(command) {
+  return new Promise((resolve, reject) => {
+    if (mqttClient?.connected !== true) return reject(Object.assign(new Error("MQTT broker not connected"), { status: 503 }));
+    mqttClient.publish(commandTopic, command, { qos: 1 }, (error) => (error ? reject(error) : resolve()));
+  });
+}
+
+/**
+ * Publish `command`, feed every device message to `collect(topic, text)` until it
+ * returns a result (not undefined). `idleMs`: also finish with `onIdle()` once
+ * messages stop arriving for that long (HISTORY has no end marker).
+ */
+function deviceRequest(command, collect, { timeoutMs = 8000, idleMs = 0, onIdle } = {}) {
+  const run = () => new Promise((resolve, reject) => {
+    let idleTimer;
+    const finish = (fn, value) => {
+      listeners.delete(listener);
+      clearTimeout(timer);
+      clearTimeout(idleTimer);
+      fn(value);
+    };
+    const listener = (topic, text) => {
+      const result = collect(topic, text);
+      if (result !== undefined) return finish(resolve, result);
+      if (idleMs && onIdle) {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => finish(resolve, onIdle()), idleMs);
+      }
+    };
+    const timer = setTimeout(() => {
+      const fallback = onIdle && onIdle();
+      if (fallback && fallback.rows && fallback.rows.length) return finish(resolve, fallback);
+      finish(reject, Object.assign(new Error(`no answer from the ESP32 to ${command}`), { status: 504 }));
+    }, timeoutMs);
+    listeners.add(listener);
+    publishCommand(command).catch((error) => finish(reject, error));
+  });
+  const result = deviceQueue.then(run, run);
+  deviceQueue = result.catch(() => {});
+  return result;
+}
+
+function replyFor(cmdName) {
+  return (topic, text) => {
+    if (topic !== replyTopic) return undefined;
+    try {
+      const data = JSON.parse(text);
+      return data.cmd === cmdName ? data : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+const HISTORY_COLUMNS = ["uptime_s", "soil_pct", "temp_c", "hum_pct", "pump_on"];
+
+/** "123,42,24.5,55.0,1" -> {uptime_s:123, soil_pct:42, temp_c:24.5, hum_pct:55, pump_on:true} */
+function parseHistoryRow(text) {
+  const cells = text.trim().split(",");
+  if (cells.length !== HISTORY_COLUMNS.length) return null;
+  const values = cells.map(Number);
+  if (values.some((v) => !Number.isFinite(v))) return null;
+  const [uptime_s, soil_pct, temp_c, hum_pct, pump] = values;
+  return { uptime_s, soil_pct, temp_c, hum_pct, pump_on: pump === 1 };
+}
+
+function readHistory(n) {
+  const rows = [];
+  return deviceRequest(`HISTORY:${n}`, (topic, text) => {
+    if (topic !== historyTopic) return undefined;
+    const row = parseHistoryRow(text);
+    if (row) rows.push(row);
+    return rows.length >= n ? { requested: n, rows } : undefined;
+  }, { timeoutMs: 10000, idleMs: 1500, onIdle: () => ({ requested: n, rows }) });
+}
+
+function sendApiError(res, error) {
+  res.status(error.status || 502).json({ ok: false, error: error.message });
+}
+
+app.get("/api/storage/info", (_req, res) => {
+  deviceRequest("STORAGE_INFO", replyFor("storage_info"))
+    .then((info) => res.json({ ok: true, info }))
+    .catch((error) => sendApiError(res, error));
+});
+
+app.get("/api/storage/config", (_req, res) => {
+  deviceRequest("CFG?", replyFor("config"))
+    .then((config) => res.json({ ok: true, config }))
+    .catch((error) => sendApiError(res, error));
+});
+
+app.get("/api/storage/history", (req, res) => {
+  const n = Number(req.query.n ?? 10);
+  if (!Number.isInteger(n) || n < 1 || n > 50) {
+    return res.status(400).json({ ok: false, error: "n must be a whole number from 1 to 50" });
+  }
+  readHistory(n)
+    .then((result) => res.json({ ok: true, ...result }))
+    .catch((error) => sendApiError(res, error));
+});
 
 function publishEvent(event) {
   const line = `data: ${JSON.stringify(event)}\n\n`;
@@ -219,14 +335,17 @@ function start() {
   mqttClient = mqtt.connect(`${protocol}://${host}:${mqttPort}`, mqttOptions);
 
   mqttClient.on("connect", () => {
-    mqttClient.subscribe([telemetryTopic, replyTopic, aiTopic], { qos: 1 }, (error) => {
+    const topics = [telemetryTopic, replyTopic, aiTopic, historyTopic];
+    mqttClient.subscribe(topics, { qos: 1 }, (error) => {
       if (error) console.error("MQTT subscription failed:", error.message);
     });
     publishEvent({ mqttConnected: true, status });
-    console.log(`Connected to MQTT and subscribed to ${telemetryTopic}, ${replyTopic}, ${aiTopic}`);
+    console.log(`Connected to MQTT and subscribed to ${topics.join(", ")}`);
   });
 
   mqttClient.on("message", (topic, message) => {
+    onDeviceMessage(topic, message.toString());
+    if (topic === historyTopic) return; // rows are delivered by /api/storage/history
     if (topic === replyTopic || topic === aiTopic) {
       publishEvent({
         deviceMessage: {
@@ -260,4 +379,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { normalize, determineState, validateCommand, app, start };
+module.exports = { normalize, determineState, validateCommand, parseHistoryRow, app, start };

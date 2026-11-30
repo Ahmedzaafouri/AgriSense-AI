@@ -30,8 +30,10 @@
   <section class="card" id="card-device">
     <h2>Device</h2>
     <div class="row">
-      <select id="port"></select>
+      <select id="port" aria-label="Serial port"></select>
       <button class="ghost" id="ports-refresh" title="Refresh ports">↻</button>
+    </div>
+    <div class="row">
       <button id="serial-connect">Connect</button>
       <button class="ghost" id="serial-disconnect">Disconnect</button>
     </div>
@@ -104,11 +106,12 @@
         <span id="drop-text">Drop or choose your own image<br><small>resized to 240 px JPEG in the browser</small></span>
       </label>
       <div class="upload-side">
-        <label>Name on ESP32 <input id="ai-name" value="photo.jpg" maxlength="20"></label>
+        <label>Name <input id="ai-name" value="photo.jpg" maxlength="20"></label>
         <div class="row wrap">
-          <button id="ai-upload" disabled>Upload to storage + classify on ESP32</button>
+          <button id="ai-upload" disabled title="Sent over MQTT, held in the ESP32's RAM, classified, then freed. Nothing is saved to flash.">Classify on ESP32 (RAM only)</button>
           <button class="ghost" id="ai-pc" disabled>PC model only</button>
         </div>
+        <p class="muted small-note">The image stays in the ESP32's PSRAM for one inference, then it is freed. Nothing is written to flash.</p>
         <div id="ai-compare" class="compare"></div>
       </div>
     </div>
@@ -128,14 +131,11 @@
       <button class="ghost" data-cmd="STORAGE_INFO">Storage info</button>
       <label>last <input type="number" id="hist-n" value="10" min="1" max="50"> rows</label>
       <button class="ghost" id="hist-btn">Read history.csv</button>
-      <button class="ghost" data-cmd="IMAGES">List images</button>
     </div>
     <div class="storage-grid">
       <div>
         <div class="meter"><div id="sp-bar"></div></div>
         <dl class="kv" id="sp-info"><dt>status</dt><dd>press “Storage info”</dd></dl>
-        <h3>Images in /storage/images</h3>
-        <ul class="images" id="sp-images"><li class="muted">press “List images”</li></ul>
       </div>
       <div>
         <h3>Config in NVS</h3>

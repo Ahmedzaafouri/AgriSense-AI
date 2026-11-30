@@ -399,6 +399,39 @@ body[data-state="rain"] .metric { box-shadow: 0 10px 26px rgba(50, 90, 120, .1);
 .command-log .reply .tag, .command-log .ai .tag { color: var(--accent); }
 .command-log .error .tag, .command-log .error .msg { color: var(--danger); }
 
+/* ---------- Storage panel ---------- */
+.storage h4 { margin: 0 0 8px; font-size: .86rem; font-weight: 700; }
+.storage-actions { margin-bottom: 18px; }
+.rows-picker { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: .84rem; }
+.rows-picker select {
+  border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px;
+  background: var(--surface); color: var(--ink); font: inherit;
+}
+.storage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 28px; }
+.meter {
+  position: relative; height: 10px; margin-bottom: 12px; overflow: hidden;
+  border-radius: 999px; background: var(--line);
+}
+.meter i { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); transition: width .6s, background-color .8s; }
+.meter b { position: absolute; top: 0; bottom: 0; left: 70%; width: 2px; background: var(--danger); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: .86rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.kv .bad { color: var(--danger); }
+.table-title { margin-top: 20px !important; }
+.table-title span { color: var(--muted); font-weight: 400; }
+.table-wrap { max-height: 320px; overflow: auto; border-top: 1px solid var(--line); }
+.history-table { width: 100%; border-collapse: collapse; font-size: .86rem; font-variant-numeric: tabular-nums; }
+.history-table th {
+  position: sticky; top: 0; background: var(--surface); color: var(--muted);
+  font-size: .72rem; letter-spacing: .06em; text-transform: uppercase; text-align: right;
+}
+.history-table th, .history-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+.history-table th:first-child, .history-table td:first-child { text-align: left; }
+.history-table td.empty { text-align: left; color: var(--muted); }
+.history-table .on { color: var(--accent); font-weight: 800; }
+.storage .error { color: var(--danger); }
+
 @media (max-width: 900px) {
   .metrics-grid { grid-template-columns: repeat(3, 1fr); }
   .lower-grid { grid-template-columns: 1fr; }
@@ -413,6 +446,8 @@ body[data-state="rain"] .metric { box-shadow: 0 10px 26px rgba(50, 90, 120, .1);
   .status-icons { flex-wrap: wrap; }
   .metric { min-height: 118px; }
   .command-groups { grid-template-columns: 1fr; }
+  .storage-grid { grid-template-columns: 1fr; }
+  .history-table th, .history-table td { padding: 7px 6px; }
   .command-log li { grid-template-columns: 62px 1fr; }
   .command-log .msg { grid-column: 1 / -1; }
 }

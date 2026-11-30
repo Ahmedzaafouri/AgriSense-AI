@@ -2,7 +2,8 @@
  * flash_storage.c  --  Member 2 (Flash & NVS storage)
  *
  * NVS  : Wi-Fi SSID/password, MQTT URI, thresholds, sample period.
- * SPIFFS (/storage) : history.csv (one row per sample).
+ * SPIFFS (/storage) : history.csv (one row per sample). Nothing else is stored;
+ *                     leftover files from older firmware are removed at boot.
  *
  * Decisions implemented (see member2_known_issues_and_decisions.md):
  *   B1  no deletion / rotation of history
@@ -13,9 +14,12 @@
  *   B6  no mutex
  *   B8  storage_publish_history(N) = latest N rows, oldest -> newest,
  *       header excluded, no trailing newline in the payload
- *   B9  SPIFFS mounted with format_if_mount_failed = false; failure is non-fatal
+ *   B9  SPIFFS mounted with format_if_mount_failed = true (idf.py flash writes no
+ *       SPIFFS image, so the first boot formats it); a mount failure is non-fatal
  *   B10 NVS init failure after erase-and-retry is fatal
- *   B11 torn-row tolerance (row validation + incomplete last line closed at boot)
+ *   B11 torn-row tolerance (row validation + incomplete last line closed at boot);
+ *       a history.csv that can no longer be appended is moved to
+ *       history.corrupt.csv once per boot and a new file is started
  *   B12 Wi-Fi defaults come from Kconfig.
  */
 #include "app_shared.h"
@@ -29,8 +33,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <math.h>
+#include <errno.h>
 #include <dirent.h>
-#include <sys/stat.h>
 
 static const char *TAG = "STORAGE";
 
@@ -38,6 +42,7 @@ static const char *TAG = "STORAGE";
 #define SPIFFS_BASE_PATH     "/storage"
 #define SPIFFS_LABEL         "storage"
 #define HISTORY_PATH         "/storage/history.csv"
+#define HISTORY_CORRUPT_PATH "/storage/history.corrupt.csv"
 #define HISTORY_HEADER       "uptime_s,soil_pct,temp_c,hum_pct,pump_on\n"
 #define HISTORY_TOPIC        AGRI_HISTORY_TOPIC
 
@@ -53,6 +58,7 @@ static const char *TAG = "STORAGE";
 static bool     s_spiffs_ok       = false;  /* SPIFFS mounted (B9)          */
 static bool     s_logging_stopped = false;  /* capacity guard tripped (B2)  */
 static uint32_t s_append_count    = 0;
+static bool     s_recovered       = false;  /* damaged history moved aside  */
 
 /* Copy with guaranteed NUL termination (truncates; see A10 for SSID limit). */
 static void copy_str(char *dst, size_t dst_size, const char *src)
@@ -155,6 +161,50 @@ static void repair_history_file(void)
     }
 }
 
+/* SPIFFS holds history.csv (and history.corrupt.csv after a recovery,
+ * see storage_append_history). Older firmware also stored uploaded images
+ * ("images/<name>.jpg", "upload.tmp"); nothing can list or delete them any
+ * more, so remove every other file at boot instead of leaking that space. */
+static void remove_orphan_files(void)
+{
+    /* Remove one file per directory scan, so the directory is never modified
+     * while it is being read. Bounded in case a file cannot be removed. */
+    for (int pass = 0; pass < 64; pass++) {
+        DIR *dir = opendir(SPIFFS_BASE_PATH);
+        if (!dir) {
+            return;
+        }
+        char path[300] = "";
+        struct dirent *e;
+        while ((e = readdir(dir)) != NULL) {
+            if (strcmp(e->d_name, "history.csv") != 0 &&
+                strcmp(e->d_name, "history.corrupt.csv") != 0) {
+                snprintf(path, sizeof(path), SPIFFS_BASE_PATH "/%.255s", e->d_name);
+                break;
+            }
+        }
+        closedir(dir);
+        if (path[0] == '\0' || remove(path) != 0) {
+            return;
+        }
+        ESP_LOGW(TAG, "Removed orphan file %s", path);
+    }
+}
+
+/* Append one complete row with a single fwrite. Returns 0 or an errno. */
+static int append_row(const char *row, size_t n)
+{
+    FILE *f = fopen(HISTORY_PATH, "a");
+    if (!f) {
+        return errno ? errno : EIO;
+    }
+    errno = 0;
+    size_t w = fwrite(row, 1, n, f);
+    int werr = (w == n) ? 0 : (errno ? errno : EIO);
+    int cerr = (fclose(f) == 0) ? 0 : (errno ? errno : EIO);
+    return werr ? werr : cerr;
+}
+
 /* ------------------------------------------------------------------------
  * Public API (declared in app_shared.h)
  * --------------------------------------------------------------------- */
@@ -201,7 +251,7 @@ void storage_init_and_load_cfg(void)
         ESP_LOGI(TAG, "No NVS config yet, using defaults");
     }
 
-    /* ---- SPIFFS (B9: never formats, failure is non-fatal) ---- */
+    /* ---- SPIFFS (B9: formats an unformatted partition, failure is non-fatal) ---- */
     esp_vfs_spiffs_conf_t spiffs_cfg = {
         .base_path              = SPIFFS_BASE_PATH,
         .partition_label        = SPIFFS_LABEL,
@@ -223,6 +273,7 @@ void storage_init_and_load_cfg(void)
         ESP_LOGI(TAG, "SPIFFS mounted: %u / %u bytes used", (unsigned)used, (unsigned)total);
     }
 
+    remove_orphan_files();
     repair_history_file();
 }
 
@@ -284,14 +335,25 @@ void storage_append_history(void)
         return;
     }
 
-    FILE *f = fopen(HISTORY_PATH, "a");
-    if (!f) {
-        ESP_LOGE(TAG, "Cannot open %s for append", HISTORY_PATH);
-        return;
+    int err = append_row(row, (size_t)n);
+    if (err != 0 && !s_recovered) {
+        /* A file whose SPIFFS index is damaged (seen after resets in the middle
+         * of writes) can be neither read nor appended to, and esp_spiffs_check()
+         * takes ~1 min on 10 MB without fixing it. Its rows are already lost,
+         * so move it aside once per boot and start a fresh history.csv (B1:
+         * the old file is kept, not deleted). */
+        s_recovered = true;
+        ESP_LOGE(TAG, "History append failed (%s): moving the damaged file to %s",
+                 strerror(err), HISTORY_CORRUPT_PATH);
+        remove(HISTORY_CORRUPT_PATH);
+        if (rename(HISTORY_PATH, HISTORY_CORRUPT_PATH) != 0) {
+            remove(HISTORY_PATH);
+        }
+        repair_history_file();                  /* new file with the header */
+        err = append_row(row, (size_t)n);
     }
-    size_t w = fwrite(row, 1, (size_t)n, f);
-    if (fclose(f) != 0 || w != (size_t)n) {
-        ESP_LOGE(TAG, "History append failed");
+    if (err != 0) {
+        ESP_LOGE(TAG, "History append failed (%s)", strerror(err));
     }
 }
 
@@ -335,40 +397,12 @@ void storage_publish_history(int max_lines)
 }
 
 /* ------------------------------------------------------------------------
- * Test / maintenance commands (MQTT "STORAGE_INFO", "IMAGES", uploads)
- * Replies go to AGRI_REPLY_TOPIC as one JSON object.
+ * Maintenance command (MQTT "STORAGE_INFO"), reply on AGRI_REPLY_TOPIC.
  * --------------------------------------------------------------------- */
-
-#define IMAGES_PREFIX        "images/"          /* SPIFFS is flat: "images/x.jpg" */
-#define IMAGES_DIR           SPIFFS_BASE_PATH "/" IMAGES_PREFIX
-#define UPLOAD_TMP_PATH      SPIFFS_BASE_PATH "/upload.tmp"
-#define MAX_IMAGE_NAME       20                 /* SPIFFS object names are <= 31 chars */
-#define MAX_IMAGE_BYTES      (80 * 1024)        /* same limit as the AI loader */
-
-static FILE  *s_up_file;
-static char   s_up_name[MAX_IMAGE_NAME + 1];
-static size_t s_up_bytes;
 
 static void reply(const char *json)
 {
     net_publish_msg(AGRI_REPLY_TOPIC, json);
-}
-
-static bool image_name_ok(const char *name)
-{
-    size_t len = strnlen(name, MAX_IMAGE_NAME + 1);
-    if (len < 5 || len > MAX_IMAGE_NAME || strcmp(name + len - 4, ".jpg") != 0) {
-        return false;
-    }
-    for (size_t i = 0; i < len; i++) {
-        char c = name[i];
-        bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                       (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
-        if (!allowed || (c == '.' && name[i + 1] == '.')) {
-            return false;
-        }
-    }
-    return true;
 }
 
 void storage_publish_info(void)
@@ -393,128 +427,10 @@ void storage_publish_info(void)
         fclose(f);
     }
 
-    int images = 0;
-    DIR *dir = opendir(SPIFFS_BASE_PATH);
-    if (dir) {
-        struct dirent *e;
-        while ((e = readdir(dir)) != NULL) {
-            if (strncmp(e->d_name, IMAGES_PREFIX, strlen(IMAGES_PREFIX)) == 0) {
-                images++;
-            }
-        }
-        closedir(dir);
-    }
-
     snprintf(json, sizeof(json),
              "{\"cmd\":\"storage_info\",\"mounted\":true,\"total\":%u,\"used\":%u,"
-             "\"history_rows\":%d,\"history_bytes\":%ld,\"images\":%d,\"logging_stopped\":%s}",
-             (unsigned)total, (unsigned)used, rows, history_bytes, images,
+             "\"history_rows\":%d,\"history_bytes\":%ld,\"logging_stopped\":%s}",
+             (unsigned)total, (unsigned)used, rows, history_bytes,
              s_logging_stopped ? "true" : "false");
     reply(json);
-}
-
-void storage_list_images(void)
-{
-    char json[768];
-    int n = snprintf(json, sizeof(json), "{\"cmd\":\"images\",\"images\":[");
-    DIR *dir = s_spiffs_ok ? opendir(SPIFFS_BASE_PATH) : NULL;
-    bool first = true;
-    if (dir) {
-        struct dirent *e;
-        while ((e = readdir(dir)) != NULL && n < (int)sizeof(json) - 64) {
-            if (strncmp(e->d_name, IMAGES_PREFIX, strlen(IMAGES_PREFIX)) != 0) {
-                continue;
-            }
-            char path[sizeof(SPIFFS_BASE_PATH) + sizeof(e->d_name) + 1];
-            struct stat st = {0};
-            snprintf(path, sizeof(path), SPIFFS_BASE_PATH "/%s", e->d_name);
-            stat(path, &st);
-            n += snprintf(json + n, sizeof(json) - n, "%s{\"name\":\"%s\",\"bytes\":%ld}",
-                          first ? "" : ",", e->d_name + strlen(IMAGES_PREFIX), (long)st.st_size);
-            first = false;
-        }
-        closedir(dir);
-    }
-    snprintf(json + n, sizeof(json) - n, "]}");
-    reply(json);
-}
-
-void storage_delete_image(const char *name)
-{
-    char json[96];
-    char path[64];
-    bool ok = s_spiffs_ok && image_name_ok(name);
-    if (ok) {
-        snprintf(path, sizeof(path), IMAGES_DIR "%s", name);
-        ok = remove(path) == 0;
-    }
-    snprintf(json, sizeof(json), "{\"cmd\":\"delete_image\",\"image\":\"%.20s\",\"ok\":%s}",
-             name, ok ? "true" : "false");
-    reply(json);
-}
-
-bool storage_image_begin(const char *name, int total_len)
-{
-    char json[128];
-    const char *err = NULL;
-    if (!s_spiffs_ok) {
-        err = "spiffs_not_mounted";
-    } else if (!image_name_ok(name)) {
-        err = "invalid_filename";
-    } else if (total_len <= 0 || total_len > MAX_IMAGE_BYTES) {
-        err = "invalid_size";
-    } else {
-        if (s_up_file) {
-            fclose(s_up_file);
-        }
-        s_up_file = fopen(UPLOAD_TMP_PATH, "wb");
-        if (!s_up_file) {
-            err = "open_failed";
-        }
-    }
-    if (err) {
-        snprintf(json, sizeof(json), "{\"cmd\":\"upload\",\"image\":\"%.20s\",\"ok\":false,\"error\":\"%s\"}",
-                 name, err);
-        reply(json);
-        ESP_LOGW(TAG, "Upload of %.20s rejected: %s", name, err);
-        return false;
-    }
-    copy_str(s_up_name, sizeof(s_up_name), name);
-    s_up_bytes = 0;
-    ESP_LOGI(TAG, "Receiving image %s (%d bytes)", name, total_len);
-    return true;
-}
-
-bool storage_image_write(const char *data, size_t len)
-{
-    if (!s_up_file || fwrite(data, 1, len, s_up_file) != len) {
-        return false;
-    }
-    s_up_bytes += len;
-    return true;
-}
-
-void storage_image_end(bool ok)
-{
-    char json[128];
-    char path[64];
-    if (s_up_file) {
-        ok = (fclose(s_up_file) == 0) && ok;
-        s_up_file = NULL;
-    } else {
-        ok = false;
-    }
-    if (ok) {
-        snprintf(path, sizeof(path), IMAGES_DIR "%s", s_up_name);
-        remove(path);                                   /* replace an older copy */
-        ok = rename(UPLOAD_TMP_PATH, path) == 0;
-    }
-    if (!ok) {
-        remove(UPLOAD_TMP_PATH);
-    }
-    snprintf(json, sizeof(json), "{\"cmd\":\"upload\",\"image\":\"%s\",\"bytes\":%u,\"ok\":%s}",
-             s_up_name, (unsigned)s_up_bytes, ok ? "true" : "false");
-    reply(json);
-    ESP_LOGI(TAG, "Image %s %s (%u bytes)", s_up_name, ok ? "stored" : "upload failed",
-             (unsigned)s_up_bytes);
 }

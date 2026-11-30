@@ -6,7 +6,7 @@
 
 It bridges the browser to:
   * the ESP32 serial port (live log, raw lines, reset, PC sensor emulator)
-  * the MQTT broker (all elbahi-sd7x9/# traffic, commands, image upload)
+  * the MQTT broker (all elbahi-sd7x9/# traffic, commands, RAM-only image upload)
   * the ONNX model on the PC (compare with the on-device result)
   * tools/test_all.py (run any stage and stream its output)
 
@@ -42,8 +42,8 @@ MODEL = ROOT / "ml" / "models" / "farm_cls.onnx"
 
 PREFIX = "elbahi-sd7x9/"
 CMD_TOPIC = PREFIX + "device/cmd"
-UPLOAD_PREFIX = PREFIX + "device/upload/"
 CLASSES = ["fire", "flood", "normal", "rain"]
+UPLOAD_PREFIX = PREFIX + "device/upload/"  # JPEG -> ESP32 RAM -> classified, never stored
 IMAGE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,16}\.jpg$")
 
 
@@ -208,8 +208,7 @@ class MqttBridge:
     def _on_message(self, _c, _u, msg):
         topic = msg.topic
         if topic.startswith(UPLOAD_PREFIX):
-            payload = f"<{len(msg.payload)} bytes of JPEG>"
-            parsed = None
+            payload, parsed = f"<{len(msg.payload)} bytes of JPEG>", None
         else:
             payload = msg.payload.decode(errors="replace")
             try:
@@ -416,8 +415,7 @@ def api(path: str, body: dict):
             result["pc"] = pc_classify(data)
         except Exception as e:  # noqa: BLE001
             result["pc_error"] = str(e)
-        if body.get("to_device", True):
-            mqtt_bridge.publish(UPLOAD_PREFIX + name, data)
+        mqtt_bridge.publish(UPLOAD_PREFIX + name, data)  # the ESP32 classifies it on arrival
         return result
     elif path == "ai/pc":
         return pc_classify(base64.b64decode(body["data"]))
